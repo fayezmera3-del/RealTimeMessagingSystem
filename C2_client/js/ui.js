@@ -23,9 +23,11 @@ const UI = {
     if (key === this.current) this.renderMessages();
   },
 
-  markDelivered(id) {
+  markStatus(id, status) {  // "sent" = server saved it, "delivered" = recipients have it
     for (const key in this.chats)
-      this.chats[key].forEach(m => { if (m.id === id) m.delivered = true; });
+      this.chats[key].forEach(m => {
+        if (m.id === id && m.status !== "delivered") m.status = status;
+      });
     this.renderMessages();
   },
 
@@ -68,7 +70,7 @@ const UI = {
       d.append(document.createTextNode(m.text));   // text only, so nothing can inject HTML
       const meta = document.createElement("span"); meta.className = "meta";
       const t = new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      meta.textContent = t + (m.from === this.me ? (m.delivered ? " Delivered" : " Sent") : "");
+      meta.textContent = t + (m.from === this.me ? ({ sent: " Sent", delivered: " Delivered" }[m.status] || " Sending") : "");
       d.append(meta);
       box.append(d);
     });

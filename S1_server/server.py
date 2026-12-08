@@ -28,6 +28,7 @@ except ModuleNotFoundError as exc:
         raise
     # Protocol A's documented wire format while Student 3's module is pending.
     decode, encode = json.loads, json.dumps
+from SC3_protocols import delivery  # Student 3: receiver acks and resends
 
 sessions = {}  # WebSocket -> username, including multiple phones for one user
 groups = {}  # group name -> usernames, including offline members
@@ -48,6 +49,7 @@ class ClientFiles(SimpleHTTPRequestHandler):
 
 def init_storage():
     db.init_db()
+    delivery.init(db.DB_PATH)
     with closing(sqlite3.connect(db.DB_PATH)) as conn, conn:
         conn.execute("CREATE TABLE IF NOT EXISTS server_memberships "
                      "(name TEXT, username TEXT, PRIMARY KEY(name, username))")
@@ -111,7 +113,13 @@ async def handle(ws, msg):
         join(name, user)
         return
     if kind == "ack":
-        return  # Browser confirms receipt. Sender gets an ack on server acceptance.
+        # The receiver's phone has the message. Once every recipient acked it,
+        # tell the sender's phones that it was delivered.
+        sender = delivery.acked(field(msg, "id"), user)
+        if sender:
+            await broadcast([s for s, name in sessions.items() if name == sender],
+                            dict(type="delivered", id=msg["id"]))
+        return
     if kind != "message":
         raise ValueError("Unknown or unexpected message type")
     mid, target, body = (field(msg, key) for key in ("id", "to", "text"))
@@ -135,6 +143,7 @@ async def handle(ws, msg):
                    "text": body, "timestamp": ts}
         message_repo.save_message(message)
         stats.message_accepted()
+        delivery.expect(message, recipients)  # before sending, so no ack can arrive first
         peers = [peer for peer, name in sessions.items()
                  if peer != ws and (name in recipients or name == user)]
         await broadcast(peers, message)
@@ -163,8 +172,17 @@ async def connection(ws):
             await presence()
 
 
+async def resend_unacked():
+    """Every 5 seconds, send again what online recipients have not acked."""
+    while True:
+        await asyncio.sleep(5)
+        for user, message in delivery.due(set(sessions.values())):
+            await broadcast([s for s, name in sessions.items() if name == user], message)
+
+
 async def main():
     init_storage()
+    asyncio.create_task(resend_unacked())
     async with serve(connection, "0.0.0.0", 8765):
         handler = partial(ClientFiles, directory=str(ROOT / "C2_client"))
         with ThreadingHTTPServer(("0.0.0.0", 8000), handler) as http:

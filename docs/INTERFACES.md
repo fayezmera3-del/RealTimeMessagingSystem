@@ -30,7 +30,8 @@ Server sends:
 | `user_list` | `users` (list of usernames online) |
 | `message` | `id`, `from`, `to`, `text`, `timestamp` |
 | `history` | `messages` (list of `message` objects) |
-| `ack` | `id` |
+| `ack` | `id` (the server saved your message) |
+| `delivered` | `id` (every recipient's phone acked your message) |
 | `error` | `reason` |
 
 Rules:
@@ -38,6 +39,8 @@ Rules:
 - `id` is unique per message. The server must drop any message whose `id` it already saw (no duplicates).
 - After a user logs in, the server sends a `history` message with everything they missed (reconnect sync).
 - The server forwards a private message to `to` and group messages to all group members, then sends `ack` to the sender.
+- A phone sends `ack` for every message it receives, including `history`. When all recipients acked, the server sends `delivered` to the sender.
+- The server resends a message every 5 seconds to an online recipient who has not acked it. The phone resends its own messages on reconnect until the server acks them. Duplicate IDs are dropped on both sides.
 
 ## 4. Functions each folder provides (Python)
 

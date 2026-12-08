@@ -17,9 +17,15 @@ Client.onMessage = m => {
       if (m.from !== me) Client.send({ type: "ack", id: m.id, from: me });
       break;
     case "history":                         // old messages after reconnecting (Student 4)
-      (m.messages || []).forEach(x => UI.addMessage(x)); break;
-    case "ack":                             // server/receiver confirms delivery
-      UI.markDelivered(m.id); break;
+      (m.messages || []).forEach(x => {
+        UI.addMessage(x);
+        if (x.from !== me) Client.send({ type: "ack", id: x.id, from: me });  // we have it now
+      });
+      break;
+    case "ack":                             // server saved our message
+      UI.markStatus(m.id, "sent"); break;
+    case "delivered":                       // every recipient's phone has it
+      UI.markStatus(m.id, "delivered"); break;
     case "error":
       alert(m.reason || "Something went wrong."); break;
   }

@@ -8,7 +8,8 @@ const WS_URL = "ws://" + (location.hostname || "localhost") + ":8765";
 const Client = {
   ws: null,
   user: null,
-  queue: [],               // messages waiting while we are offline
+  queue: [],               // joins and acks waiting while we are offline
+  unacked: new Map(),      // id -> chat message the server has not acked yet
   onMessage: () => {},     // set by app.js
   onStatus: () => {},      // set by app.js
 
@@ -19,11 +20,18 @@ const Client = {
     this.ws.onopen = () => {
       this.onStatus(true);
       this.ws.send(JSON.stringify({ type: "login", username: this.user }));
-      // Send everything that was typed while offline.
+      // Send what waited while offline, then every chat message the server
+      // never acked (it may have been lost when the connection dropped).
+      // The server drops IDs it already has, so a resend is never a duplicate.
       this.queue.splice(0).forEach(m => this.ws.send(JSON.stringify(m)));
+      this.unacked.forEach(m => this.ws.send(JSON.stringify(m)));
     };
     this.ws.onmessage = e => {
-      try { this.onMessage(JSON.parse(e.data)); }
+      try {
+        const m = JSON.parse(e.data);
+        if (m.type === "ack") this.unacked.delete(m.id);   // server saved it
+        this.onMessage(m);
+      }
       catch (err) { console.error("Bad message from server", e.data); }
     };
     this.ws.onclose = () => {            // try again every 2 seconds
@@ -33,8 +41,9 @@ const Client = {
   },
 
   send(obj) {
+    if (obj.type === "message") this.unacked.set(obj.id, obj);  // keep until acked
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
-    else this.queue.push(obj);
+    else if (obj.type !== "message") this.queue.push(obj);      // messages resend from unacked
   },
 
   // Unique id so the server can drop duplicates (Student 3 may replace this).
