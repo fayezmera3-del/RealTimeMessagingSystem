@@ -1,0 +1,185 @@
+"""LAN chat server. Run from the repository root with python S1_server/server.py."""
+import asyncio
+from contextlib import closing
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from threading import Thread
+from urllib.parse import urlsplit
+
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+
+import stats
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from S4_database import db, message_repo, user_repo
+
+try:
+    from SC3_protocols.protocol_a import decode, encode
+except ModuleNotFoundError as exc:
+    if exc.name != "SC3_protocols.protocol_a":
+        raise
+    # Protocol A's documented wire format while Student 3's module is pending.
+    decode, encode = json.loads, json.dumps
+
+sessions = {}  # WebSocket -> username, including multiple phones for one user
+groups = {}  # group name -> usernames, including offline members
+
+
+class ClientFiles(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if urlsplit(self.path).path != "/stats":
+            return super().do_GET()
+        data = json.dumps(stats.get_stats()).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def init_storage():
+    db.init_db()
+    with closing(sqlite3.connect(db.DB_PATH)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS server_memberships "
+                     "(name TEXT, username TEXT, PRIMARY KEY(name, username))")
+        groups.clear()
+        for name, user in conn.execute("SELECT name, username FROM server_memberships"):
+            groups.setdefault(name, set()).add(user)
+
+
+def join(name, user):
+    if user in groups.get(name, ()):
+        return
+    with closing(sqlite3.connect(db.DB_PATH)) as conn, conn:
+        conn.execute("INSERT OR IGNORE INTO server_memberships VALUES (?, ?)", (name, user))
+    groups.setdefault(name, set()).add(user)
+
+
+async def send(ws, message):
+    try:
+        await ws.send(encode(message))
+    except ConnectionClosed:
+        pass  # Its own connection handler performs cleanup.
+
+
+async def broadcast(sockets, message):
+    await asyncio.gather(*(send(ws, message) for ws in sockets))
+
+
+async def presence():
+    await broadcast(list(sessions), dict(type="user_list", users=sorted(set(sessions.values()))))
+
+
+def field(message, key):
+    value = message.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Missing or invalid {key}")
+    return value
+
+
+async def handle(ws, msg):
+    kind = msg.get("type")
+    user = sessions.get(ws)
+    if kind == "login" and user is None:
+        user = field(msg, "username")
+        if not re.fullmatch(r"[A-Za-z0-9_]{2,20}", user):
+            raise ValueError("Invalid username")
+        user_repo.register_user(user)
+        join("General", user)
+        history = [dict(item, type="message") for item in message_repo.get_history(user)
+                   if not item["to"].startswith("group:") or
+                   user in groups.get(item["to"][6:], ())]
+        sessions[ws] = user
+        await send(ws, dict(type="history", messages=history))
+        await presence()
+        return
+    if user is None:
+        raise ValueError("Log in first")
+    if kind == "join_group":
+        name = field(msg, "group")
+        if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", name):
+            raise ValueError("Invalid group name")
+        join(name, user)
+        return
+    if kind == "ack":
+        return  # Browser confirms receipt. Sender gets an ack on server acceptance.
+    if kind != "message":
+        raise ValueError("Unknown or unexpected message type")
+    mid, target, body = (field(msg, key) for key in ("id", "to", "text"))
+    ts = msg.get("timestamp")
+    if type(ts) is not int or not 0 < ts < 2**63 or msg.get("from") != user:
+        raise ValueError("Invalid sender or timestamp")
+    recipients = {target}
+    if target.startswith("group:"):
+        recipients = groups.get(target[6:], set())
+        if user not in recipients:
+            raise ValueError("Join this group before sending")
+    # No await between lookup and save: two sessions cannot accept the same ID.
+    # Checking durable IDs also covers retries after a server restart.
+    with closing(sqlite3.connect(db.DB_PATH)) as conn:
+        prior = conn.execute("SELECT sender, recipient, text, ts FROM messages WHERE id=?",
+                             (mid,)).fetchone()
+    if prior and prior != (user, target, body, ts):
+        raise ValueError("Message ID already used")
+    if not prior:
+        message = {"type": "message", "id": mid, "from": user, "to": target,
+                   "text": body, "timestamp": ts}
+        message_repo.save_message(message)
+        stats.message_accepted()
+        peers = [peer for peer, name in sessions.items()
+                 if peer != ws and (name in recipients or name == user)]
+        await broadcast(peers, message)
+    await send(ws, dict(type="ack", id=mid))
+
+
+async def connection(ws):
+    stats.connection_change(1)
+    try:
+        async for raw in ws:
+            try:
+                msg = decode(raw)
+                if not isinstance(msg, dict):
+                    raise ValueError("Expected a message object")
+                await handle(ws, msg)
+            except (ValueError, RecursionError) as exc:
+                await send(ws, dict(type="error", reason=str(exc)))
+            except sqlite3.Error:
+                logging.exception("Database operation failed")
+                await send(ws, dict(type="error", reason="Database unavailable"))
+    except ConnectionClosed:
+        pass
+    finally:
+        stats.connection_change(-1)
+        if sessions.pop(ws, None) is not None:
+            await presence()
+
+
+async def main():
+    init_storage()
+    async with serve(connection, "0.0.0.0", 8765):
+        handler = partial(ClientFiles, directory=str(ROOT / "C2_client"))
+        with ThreadingHTTPServer(("0.0.0.0", 8000), handler) as http:
+            thread = Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            print("Chat on port 8000 | WebSocket on 8765 | Metrics at /stats", flush=True)
+            try:
+                await asyncio.Future()
+            finally:
+                http.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
