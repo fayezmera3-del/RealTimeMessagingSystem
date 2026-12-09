@@ -22,6 +22,11 @@ m3 = {"id": "m3", "from": "ali", "to": "group:General", "text": "hello all", "ti
 m4 = {"id": "m4", "from": "bob", "to": "sara", "text": "secret", "timestamp": 4000}
 for m in (m1, m2, m3, m4, m1):  # m1 twice on purpose
     message_repo.save_message(m)
+    
+print("new login pw1       :", user_repo.login_user("zed", "pw1"))      # True (account created)
+print("same user, pw1      :", user_repo.login_user("zed", "pw1"))      # True
+print("same user, wrong pw :", user_repo.login_user("zed", "nope"))     # False
+print("list_users          :", user_repo.list_users(), "(expected ali, zed)")
 
 history = message_repo.get_history("ali")
 print("ali history ids     :", [m["id"] for m in history], "(expected m1, m2, m3)")
