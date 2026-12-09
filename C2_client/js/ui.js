@@ -4,7 +4,8 @@ const UI = {
   chats: {},        // chat key -> array of messages (the separate chat logs)
   seen: new Set(),  // message ids already shown (no duplicates)
   unread: {},       // chat key -> number of unread messages
-  users: [],
+  users: [],        // usernames online now
+  registered: [],   // every registered username (online or not)
   current: null,    // chat key that is open
   me: null,
 
@@ -31,9 +32,10 @@ const UI = {
     this.renderMessages();
   },
 
-  _item(key, text, ul) {
+  _item(key, text, ul, offline) {
     const li = document.createElement("li");
     if (key === this.current) li.className = "active";
+    if (offline) li.classList.add("offline");
     const av = document.createElement("span");       // round avatar with the first letter
     av.className = "avatar"; av.textContent = Groups.isGroup(key) ? "👥" : text.charAt(0).toUpperCase();
     const nm = document.createElement("span");
@@ -53,7 +55,11 @@ const UI = {
     const u = document.getElementById("user-list");
     g.innerHTML = ""; u.innerHTML = "";
     Groups.names.forEach(n => this._item(Groups.key(n), n, g));
-    this.users.filter(n => n !== this.me).forEach(n => this._item(n, n, u));
+    // Everyone who ever registered, online people first. Offline people can still be messaged:
+    // they get the message from their history when they log in.
+    const people = (this.registered.length ? this.registered : this.users).filter(n => n !== this.me)
+      .sort((a, b) => this.users.includes(b) - this.users.includes(a) || a.localeCompare(b));
+    people.forEach(n => this._item(n, n, u, !this.users.includes(n)));
   },
 
   renderMessages() {
@@ -70,7 +76,7 @@ const UI = {
       d.append(document.createTextNode(m.text));   // text only, so nothing can inject HTML
       const meta = document.createElement("span"); meta.className = "meta";
       const t = new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      meta.textContent = t + (m.from === this.me ? ({ sent: " Sent", delivered: " Delivered" }[m.status] || " Sending") : "");
+      meta.textContent = t + (m.from === this.me ? ({ sent: " Sent", delivered: " Delivered", failed: " Failed" }[m.status] || " Sending") : "");
       d.append(meta);
       box.append(d);
     });
