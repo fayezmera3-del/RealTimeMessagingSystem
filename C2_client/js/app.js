@@ -1,17 +1,20 @@
 /* app.js - starts everything and connects the buttons to the code. */
 
 const me = sessionStorage.getItem("username");
-if (!me) location.href = "index.html";          // not signed in -> back to login
+const password = sessionStorage.getItem("password");
+if (!me || !password) location.href = "index.html";   // not signed in -> back to login
 
 UI.me = me;
 document.getElementById("me").textContent = me;
 Groups.join("General");
 
 // What to do with each message type that arrives from the server.
+let loginRefused = false;
 Client.onMessage = m => {
+  if (loginRefused) return;                 // we are leaving this page, ignore anything else
   switch (m.type) {
     case "user_list":                       // who is online
-      UI.users = m.users; UI.renderLists(); break;
+      UI.users = m.users; UI.registered = m.registered || m.users; UI.renderLists(); break;
     case "message":                         // a chat message
       UI.addMessage(m);
       if (m.from !== me) Client.send({ type: "ack", id: m.id, from: me });
@@ -27,11 +30,20 @@ Client.onMessage = m => {
     case "delivered":                       // every recipient's phone has it
       UI.markStatus(m.id, "delivered"); break;
     case "error":
+      if (m.reason === "Wrong password") {  // login refused: go back to the login page
+        loginRefused = true;
+        Client.ws.onclose = null; Client.ws.close();   // do not reconnect with the wrong password
+        sessionStorage.clear();
+        alert("Wrong password for this username.");
+        location.href = "index.html";
+        break;
+      }
+      if (m.id) UI.markStatus(m.id, "failed");   // the server refused that message
       alert(m.reason || "Something went wrong."); break;
   }
 };
 Client.onStatus = online => UI.setStatus(online);
-Client.connect(me);
+Client.connect(me, password);
 
 function sendMessage() {
   const input = document.getElementById("msg-input");
