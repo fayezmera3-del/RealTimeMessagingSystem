@@ -13,6 +13,11 @@
     <p>Pick a username. Your friends will see this name. ✨</p>
     <!-- Login screen: saves the name, then opens chat.html -->
     <input id="username" type="text" maxlength="20" placeholder="Username" autocomplete="off" autofocus>
+    <input id="password" type="password" maxlength="64" placeholder="Password (4+ characters)" autocomplete="off">
+    <select id="proto" aria-label="Message protocol">
+      <option value="a">Protocol A (JSON)</option>
+      <option value="b">Protocol B (compact text)</option>
+    </select>
     <p id="login-error" class="error" hidden></p>
     <button id="login-btn">Sign in</button>
   </main>
@@ -26,11 +31,20 @@
         err.hidden = false;
         return;
       }
+      const pw = document.getElementById("password").value;
+      if (pw.length < 4) {
+        err.textContent = "The password needs at least 4 characters.";
+        err.hidden = false;
+        return;
+      }
       sessionStorage.setItem("username", name);
+      sessionStorage.setItem("password", pw);        // kept for this tab only, used to log in again after a reconnect
+      sessionStorage.setItem("proto", document.getElementById("proto").value);
       location.href = "chat.html";
     }
     document.getElementById("login-btn").onclick = login;
     document.getElementById("username").onkeydown = e => { if (e.key === "Enter") login(); };
+    document.getElementById("password").onkeydown = e => { if (e.key === "Enter") login(); };
   </script>
 </body>
 </html>
