@@ -75,3 +75,8 @@ li.active { background: rgba(123,77,255,.28); font-weight: 600; }
 #emoji-panel[hidden] { display: none; }
 #emoji-panel button { background: none; padding: 6px 0; font-size: 1.4rem; border-radius: 10px; box-shadow: none; }
 #emoji-panel button:hover { background: var(--cloud); transform: scale(1.15); box-shadow: none; }
+
+/* People who are registered but offline */
+li.offline { opacity: .6; }
+li.offline .name::after { content: " · offline"; font-size: .75rem; font-weight: 400; color: var(--muted); }
+.login-card select { font: inherit; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); }
