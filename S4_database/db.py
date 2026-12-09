@@ -11,7 +11,14 @@ def init_db():
     """Create the tables if they do not exist yet. Call once when the server starts."""
     conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.execute("CREATE TABLE IF NOT EXISTS users ("
-                 "username TEXT PRIMARY KEY)")
+                 "username TEXT PRIMARY KEY, "
+                 "salt TEXT, "          # random salt for this user's password
+                 "pw_hash TEXT)")       # hashed password (never the password itself)
+    # An older chat.db was created without the password columns: add them.
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(users)")]
+    for name in ("salt", "pw_hash"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {name} TEXT")
     conn.execute("CREATE TABLE IF NOT EXISTS messages ("
                  "id TEXT PRIMARY KEY, "      # same id twice = duplicate, it is ignored
                  "sender TEXT NOT NULL, "
