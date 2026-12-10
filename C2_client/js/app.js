@@ -49,16 +49,20 @@ Client.connect(me, password);
 
 function sendMessage() {
   const input = document.getElementById("msg-input");
-  const text = input.value.trim();
-  if (!text || !UI.current) return;
+  const text = input.value;                 // sent exactly as typed (spaces and new lines kept)
+  if (!text.trim() || !UI.current) return;
   const msg = { type: "message", id: Client.newId(), from: me, to: UI.current, text, timestamp: Date.now() };
   UI.addMessage(msg);                       // show it right away
   Client.send(msg);
-  input.value = "";
+  input.value = ""; input.style.height = "auto";
 }
 
 document.getElementById("send-btn").onclick = sendMessage;
-document.getElementById("msg-input").onkeydown = e => { if (e.key === "Enter") sendMessage(); };
+const msgInput = document.getElementById("msg-input");
+const touchScreen = window.matchMedia("(pointer: coarse)").matches;
+// Computer: Enter sends, Shift+Enter adds a new line. Phone: Enter adds a new line, use the Send button.
+msgInput.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !touchScreen) { e.preventDefault(); sendMessage(); } };
+msgInput.oninput = () => { msgInput.style.height = "auto"; msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px"; };
 document.getElementById("back-btn").onclick = () => UI.showList();
 document.getElementById("new-group-btn").onclick = () => { const k = Groups.create(); if (k) UI.open(k); };
 UI.renderLists();
