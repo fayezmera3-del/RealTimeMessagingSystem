@@ -20,17 +20,18 @@ const Client = {
   connect(user, password) { this.user = user; this.password = password; this._open(); },
 
   _open() {
-    this.ws = new WebSocket(WS_URL);
-    this.ws.onopen = () => {
+    clearTimeout(this.timer);
+    const ws = this.ws = new WebSocket(WS_URL);
+    ws.onopen = () => {
       this.onStatus(true);
-      this.ws.send(CODEC.encode({ type: "login", username: this.user, password: this.password }));
+      ws.send(CODEC.encode({ type: "login", username: this.user, password: this.password }));
       // Send what waited while offline, then every chat message the server
       // never acked (it may have been lost when the connection dropped).
       // The server drops IDs it already has, so a resend is never a duplicate.
-      this.queue.splice(0).forEach(m => this.ws.send(CODEC.encode(m)));
-      this.unacked.forEach(m => this.ws.send(CODEC.encode(m)));
+      this.queue.splice(0).forEach(m => ws.send(CODEC.encode(m)));
+      this.unacked.forEach(m => ws.send(CODEC.encode(m)));
     };
-    this.ws.onmessage = e => {
+    ws.onmessage = e => {
       try {
         const m = CODEC.decode(e.data);
         if (m.type === "ack") this.unacked.delete(m.id);   // server saved it
@@ -39,10 +40,19 @@ const Client = {
       }
       catch (err) { console.error("Bad message from server", e.data); }
     };
-    this.ws.onclose = () => {            // try again every 2 seconds
+    ws.onclose = () => {
+      if (ws !== this.ws) return;        // an old socket we already replaced
       this.onStatus(false);
-      setTimeout(() => this._open(), 2000);
+      this.timer = setTimeout(() => this._open(), 2000);   // try again every 2 seconds
     };
+  },
+
+  // The network came back (or the screen woke up): throw away the old, maybe frozen,
+  // connection and open a new one right away, so the missed messages arrive by themselves.
+  _reconnectNow() {
+    const old = this.ws;
+    if (old) { old.onclose = null; old.onmessage = null; try { old.close(); } catch (e) {} }
+    this._open();
   },
 
   send(obj) {
@@ -54,3 +64,10 @@ const Client = {
   // Unique id so the server can drop duplicates (Student 3 may replace this).
   newId() { return this.user + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8); }
 };
+
+// Phone goes into / out of airplane mode, or the user comes back to the page.
+window.addEventListener("offline", () => Client.onStatus(false));
+window.addEventListener("online", () => { if (Client.user) Client._reconnectNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Client.user && (!Client.ws || Client.ws.readyState !== WebSocket.OPEN)) Client._reconnectNow();
+});
