@@ -11,6 +11,9 @@ const Groups = {
     Client.send({ type: "join_group", group: name });
   },
 
+  // The server tells us every group we belong to (after login): show them all.
+  setAll(list) { list.forEach(n => { if (!this.names.includes(n)) this.names.push(n); }); },
+
   // Asks for a name, joins the group, returns its chat key (or null).
   create() {
     const name = (prompt("Group name") || "").trim();
