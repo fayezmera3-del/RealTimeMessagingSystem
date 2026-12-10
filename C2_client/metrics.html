@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server metrics</title>
+  <style>
+    :root { --navy:#0F1A35; --ink:#14213D; --cloud:#EEF1F8; --indigo:#4F6BFF; --violet:#7B4DFF; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--navy); color: #fff; padding: 24px 16px; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 1.6rem; }
+    #state { display: inline-block; padding: 3px 12px; border-radius: 12px; font-size: .8rem; font-weight: 700; }
+    #state.live { background: rgba(52,211,153,.2); color: #34D399; }
+    #state.down { background: rgba(255,92,122,.2); color: #FF8CA1; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin: 20px 0; }
+    .card { background: #fff; color: var(--ink); border-radius: 18px; padding: 18px; }
+    .card small { color: #5B6A8F; font-weight: 600; }
+    .card strong { display: block; font-size: 2.6rem; margin-top: 4px; background: linear-gradient(135deg, var(--indigo), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    #chart { background: #fff; border-radius: 18px; padding: 14px; color: var(--ink); }
+    #bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin-top: 8px; }
+    #bars div { flex: 1; min-height: 2px; background: linear-gradient(180deg, var(--indigo), var(--violet)); border-radius: 3px 3px 0 0; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Server metrics <span id="state" class="down">Connecting</span></h1>
+  <p>Updates every second. No need to reload.</p>
+  <div class="cards">
+    <div class="card"><small>Active connections</small><strong id="conn">0</strong></div>
+    <div class="card"><small>Messages per second</small><strong id="mps">0</strong></div>
+    <div class="card"><small>Total messages</small><strong id="total">0</strong></div>
+  </div>
+  <div id="chart"><small>Messages per second, last 30 seconds</small><div id="bars"></div></div>
+</main>
+<script>
+  // Reads the server's /stats page once per second and updates the numbers.
+  const history = Array(30).fill(0);
+  async function refresh() {
+    const state = document.getElementById("state");
+    try {
+      const s = await (await fetch("/stats", { cache: "no-store" })).json();
+      document.getElementById("conn").textContent = s.active_connections;
+      document.getElementById("mps").textContent = s.messages_per_second;
+      document.getElementById("total").textContent = s.total_messages;
+      history.push(s.messages_per_second); history.shift();
+      const max = Math.max(1, ...history);
+      document.getElementById("bars").innerHTML = history.map(v => '<div style="height:' + (v / max * 100) + '%"></div>').join("");
+      state.textContent = "Live"; state.className = "live";
+    } catch (e) {
+      state.textContent = "Server unreachable"; state.className = "down";
+    }
+  }
+  refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
