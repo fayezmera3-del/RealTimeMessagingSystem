@@ -55,7 +55,7 @@ const ProtocolB = (() => {
       const list = s => (s ? s.split(",") : []);
       return { type: "user_list", users: list(v[0]), registered: list(v[1]) };
     }
-    if (code === "J" && v.length === 1)                    // saved group list from the server
+       if (code === "J" && v.length === 1)                    // saved group list from the server
       return { type: "group_list", groups: v[0] ? v[0].split(",") : [] };
     if (code === "E" && (v.length === 1 || v.length === 2)) {
       const m = { type: "error", reason: v[0] };
