@@ -509,7 +509,7 @@ async def main():
 
     asyncio.create_task(resend_unacked())
 
-    async with serve(connection, "0.0.0.0", 8765):
+        async with serve(connection, "0.0.0.0", 8765, ping_interval=5, ping_timeout=5):
 
         handler = partial(
             ClientFiles,
