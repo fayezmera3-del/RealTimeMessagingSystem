@@ -15,6 +15,8 @@ Client.onMessage = m => {
   switch (m.type) {
     case "user_list":                       // who is online
       UI.users = m.users; UI.registered = m.registered || m.users; UI.renderLists(); break;
+    case "group_list":                      // every group we belong to (saved on the server)
+      Groups.setAll(m.groups || []); UI.renderLists(); break;
     case "message":                         // a chat message
       UI.addMessage(m);
       if (m.from !== me) Client.send({ type: "ack", id: m.id, from: me });
