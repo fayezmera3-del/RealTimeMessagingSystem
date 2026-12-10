@@ -80,3 +80,7 @@ li.active { background: rgba(123,77,255,.28); font-weight: 600; }
 li.offline { opacity: .6; }
 li.offline .name::after { content: " · offline"; font-size: .75rem; font-weight: 400; color: var(--muted); }
 .login-card select { font: inherit; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); }
+/* Multi-line message box and messages that keep their line breaks */
+#composer textarea { flex: 1; min-width: 0; resize: none; max-height: 120px; font: inherit; padding: 11px 14px; border-radius: 22px; background: var(--cloud); border: 1.5px solid transparent; color: var(--ink); }
+#composer textarea:focus { outline: none; border-color: var(--indigo); box-shadow: 0 0 0 4px rgba(79,107,255,.15); }
+.msg { white-space: pre-wrap; }
