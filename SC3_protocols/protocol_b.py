@@ -1,22 +1,14 @@
-"""Protocol B: a compact custom text format (our own design, not JSON).
+r"""Protocol B: compact pipe-separated text messages.
 
-One WebSocket text frame = one message. The first field is a one-letter code,
-fields are separated by "|". Inside a field we escape: \\ -> \\\\, | -> \\|, newline -> \\n.
+Each WebSocket text frame contains one message.
 
-    L|username|password          login
-    M|id|from|to|text|timestamp  chat message
-    G|group                      join_group
-    A|id                         ack
-    D|id                         delivered
-    U|online,names|all,names     user_list (online users | all registered users)
-    E|reason[|id]                error (id is optional)
-    H                            history: first line, then one M|... line per message
-
-Compared with JSON (Protocol A) there are no field names on the wire, so frames are smaller.
-Same dict in, same dict out as Protocol A: see docs/INTERFACES.md.
+Escaping:
+    \\  -> backslash
+    \|  -> pipe
+    \n  -> newline
+    \r  -> carriage return
 """
 
-# type -> (one-letter code, field names in wire order)
 _FIELDS = {
     "login": ("L", ["username", "password"]),
     "message": ("M", ["id", "from", "to", "text", "timestamp"]),
@@ -24,105 +16,270 @@ _FIELDS = {
     "ack": ("A", ["id"]),
     "delivered": ("D", ["id"]),
 }
-_CODES = {code: (kind, names) for kind, (code, names) in _FIELDS.items()}
+
+_CODES = {
+    code: (kind, fields)
+    for kind, (code, fields) in _FIELDS.items()
+}
 
 
-def _esc(value) -> str:
-    return (str(value).replace("\\", "\\\\").replace("|", "\\|")
-            .replace("\n", "\\n").replace("\r", "\\r"))
+def _escape(value):
+
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
 
 
-def _unesc(text: str) -> str:
-    out, i = [], 0
-    while i < len(text):
-        if text[i] == "\\" and i + 1 < len(text):
-            out.append({"n": "\n", "r": "\r"}.get(text[i + 1], text[i + 1]))
-            i += 2
+def _unescape(value):
+
+    result = []
+    index = 0
+
+    while index < len(value):
+
+        if value[index] == "\\" and index + 1 < len(value):
+
+            next_char = value[index + 1]
+
+            result.append(
+                {"n": "\n", "r": "\r"}.get(next_char, next_char)
+            )
+
+            index += 2
+
         else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
+
+            result.append(value[index])
+            index += 1
+
+    return "".join(result)
 
 
-def _split(line: str) -> list:
-    """Split on | that is not escaped, then unescape each field."""
-    if "\\" not in line:          # fast path: nothing is escaped, a plain split is enough
-        return line.split("|")
-    parts, cur, i = [], [], 0
-    while i < len(line):
-        if line[i] == "\\" and i + 1 < len(line):
-            cur.append(line[i:i + 2])
-            i += 2
-        elif line[i] == "|":
-            parts.append("".join(cur))
-            cur = []
-            i += 1
+def _split(line):
+    """Split at unescaped pipes."""
+
+    parts = []
+    current = []
+    index = 0
+
+    while index < len(line):
+
+        char = line[index]
+
+        if char == "\\" and index + 1 < len(line):
+
+            current.append(line[index:index + 2])
+            index += 2
+
+        elif char == "|":
+
+            parts.append("".join(current))
+            current = []
+            index += 1
+
         else:
-            cur.append(line[i])
-            i += 1
-    parts.append("".join(cur))
-    return [_unesc(p) for p in parts]
+
+            current.append(char)
+            index += 1
+
+    parts.append("".join(current))
+
+    return [_unescape(part) for part in parts]
 
 
-def _need(msg: dict, key: str):
-    if key not in msg:
+def _required(message, key):
+
+    if key not in message:
         raise ValueError(f"Missing {key}")
-    return msg[key]
+
+    return message[key]
 
 
-def _line(msg: dict) -> str:
-    kind = msg.get("type")
+def _encode_line(message):
+
+    kind = message.get("type")
+
     if kind in _FIELDS:
+
         code, names = _FIELDS[kind]
-        return "|".join([code] + [_esc(_need(msg, n)) for n in names])
+
+        return "|".join(
+            [code] + [
+                _escape(_required(message, name))
+                for name in names
+            ]
+        )
+
+    # Online and registered users.
     if kind == "user_list":
-        users = ",".join(_need(msg, "users"))
-        everyone = ",".join(msg.get("registered", _need(msg, "users")))
-        return f"U|{_esc(users)}|{_esc(everyone)}"
+
+        users = _required(message, "users")
+        registered = message.get("registered", users)
+
+        if not isinstance(users, list) or not isinstance(registered, list):
+            raise ValueError("User lists must be arrays")
+
+        return (
+            "U|"
+            + _escape(",".join(users))
+            + "|"
+            + _escape(",".join(registered))
+        )
+
+    # FIX: Saved group list.
+    if kind == "group_list":
+
+        groups = _required(message, "groups")
+
+        if not isinstance(groups, list):
+            raise ValueError("Groups must be an array")
+
+        return "J|" + _escape(",".join(groups))
+
     if kind == "error":
-        extra = f"|{_esc(msg['id'])}" if msg.get("id") else ""
-        return f"E|{_esc(_need(msg, 'reason'))}{extra}"
+
+        reason = _escape(_required(message, "reason"))
+
+        extra_id = (
+            "|" + _escape(message["id"])
+            if message.get("id")
+            else ""
+        )
+
+        return "E|" + reason + extra_id
+
     raise ValueError(f"Unknown message type {kind!r}")
 
 
-def encode(msg: dict) -> str:
-    """Turn a message dict into the text that goes on the wire."""
-    if not isinstance(msg, dict):
-        raise ValueError("A message must be a dict")
-    if msg.get("type") == "history":
-        return "\n".join(["H"] + [_line(dict(m, type="message")) for m in _need(msg, "messages")])
-    return _line(msg)
+def encode(message):
+    """Encode a dictionary into Protocol B text."""
+
+    if not isinstance(message, dict):
+        raise ValueError("A message must be a dictionary")
+
+    if message.get("type") == "history":
+
+        messages = _required(message, "messages")
+
+        if not isinstance(messages, list):
+            raise ValueError("History messages must be a list")
+
+        lines = ["H"]
+
+        for item in messages:
+
+            if not isinstance(item, dict):
+                raise ValueError("Each history item must be a message")
+
+            item = dict(item)
+            item["type"] = "message"
+
+            lines.append(_encode_line(item))
+
+        return "\n".join(lines)
+
+    return _encode_line(message)
 
 
-def _decode_line(line: str) -> dict:
+def _decode_line(line):
+
     parts = _split(line)
-    code, values = parts[0], parts[1:]
+
+    code = parts[0]
+    values = parts[1:]
+
     if code in _CODES:
+
         kind, names = _CODES[code]
+
         if len(values) != len(names):
             raise ValueError(f"{kind} needs {len(names)} fields")
-        msg = dict(zip(names, values), type=kind)
+
+        message = dict(zip(names, values))
+        message["type"] = kind
+
         if kind == "message":
-            msg["timestamp"] = int(msg["timestamp"])  # bad number -> ValueError
-        return msg
+
+            try:
+                message["timestamp"] = int(message["timestamp"])
+
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid message timestamp") from exc
+
+        return message
+
     if code == "U" and len(values) == 2:
-        split = lambda s: s.split(",") if s else []
-        return {"type": "user_list", "users": split(values[0]), "registered": split(values[1])}
+
+        return {
+            "type": "user_list",
+            "users": values[0].split(",") if values[0] else [],
+            "registered": values[1].split(",") if values[1] else [],
+        }
+
+    # FIX: Decode the saved group list.
+    if code == "J" and len(values) == 1:
+
+        return {
+            "type": "group_list",
+            "groups": values[0].split(",") if values[0] else [],
+        }
+
     if code == "E" and len(values) in (1, 2):
-        msg = {"type": "error", "reason": values[0]}
+
+        message = {
+            "type": "error",
+            "reason": values[0],
+        }
+
         if len(values) == 2:
-            msg["id"] = values[1]
-        return msg
+            message["id"] = values[1]
+
+        return message
+
     raise ValueError("Unknown or malformed Protocol B message")
 
 
-def decode(raw) -> dict:
-    """Turn text from the wire back into a message dict. Raises ValueError if invalid."""
+def decode(raw):
+    """Decode Protocol B text into a dictionary."""
+
     if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
+
+        try:
+            raw = raw.decode("utf-8")
+
+        except UnicodeDecodeError as exc:
+            raise ValueError("Protocol B data must be UTF-8") from exc
+
+    if not isinstance(raw, str) or not raw:
+        raise ValueError("Protocol B message must be non-empty text")
+
     lines = raw.split("\n")
+
     if lines[0] == "H":
-        return {"type": "history", "messages": [_decode_line(l) for l in lines[1:] if l]}
+
+        messages = []
+
+        for line in lines[1:]:
+
+            if line:
+
+                item = _decode_line(line)
+
+                if item.get("type") != "message":
+                    raise ValueError("History can contain only messages")
+
+                messages.append(item)
+
+        return {
+            "type": "history",
+            "messages": messages,
+        }
+
     if len(lines) != 1:
         raise ValueError("Unexpected newline in Protocol B message")
+
     return _decode_line(lines[0])
