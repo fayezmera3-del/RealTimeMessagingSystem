@@ -1,57 +1,284 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Server metrics</title>
+  <title>Server Dashboard</title>
+
   <style>
-    :root { --navy:#0F1A35; --ink:#14213D; --cloud:#EEF1F8; --indigo:#4F6BFF; --violet:#7B4DFF; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--navy); color: #fff; padding: 24px 16px; }
-    main { max-width: 760px; margin: 0 auto; }
-    h1 { margin: 0 0 4px; font-size: 1.6rem; }
-    #state { display: inline-block; padding: 3px 12px; border-radius: 12px; font-size: .8rem; font-weight: 700; }
-    #state.live { background: rgba(52,211,153,.2); color: #34D399; }
-    #state.down { background: rgba(255,92,122,.2); color: #FF8CA1; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin: 20px 0; }
-    .card { background: #fff; color: var(--ink); border-radius: 18px; padding: 18px; }
-    .card small { color: #5B6A8F; font-weight: 600; }
-    .card strong { display: block; font-size: 2.6rem; margin-top: 4px; background: linear-gradient(135deg, var(--indigo), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-    #chart { background: #fff; border-radius: 18px; padding: 14px; color: var(--ink); }
-    #bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin-top: 8px; }
-    #bars div { flex: 1; min-height: 2px; background: linear-gradient(180deg, var(--indigo), var(--violet)); border-radius: 3px 3px 0 0; }
+    :root {
+      --navy: #0F1A35;
+      --ink: #14213D;
+      --indigo: #4F6BFF;
+      --violet: #7B4DFF;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--navy);
+      color: white;
+      padding: 24px 16px;
+    }
+
+    main {
+      max-width: 850px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+    }
+
+    a {
+      color: #AFC0FF;
+      overflow-wrap: anywhere;
+    }
+
+    .top-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin: 16px 0;
+    }
+
+    #state {
+      display: inline-block;
+      padding: 3px 12px;
+      border-radius: 12px;
+      font-size: .8rem;
+      font-weight: 700;
+    }
+
+    #state.live {
+      background: rgba(52, 211, 153, .2);
+      color: #34D399;
+    }
+
+    #state.down {
+      background: rgba(255, 92, 122, .2);
+      color: #FF8CA1;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin: 20px 0;
+    }
+
+    .card {
+      background: white;
+      color: var(--ink);
+      border-radius: 18px;
+      padding: 18px;
+    }
+
+    .card small {
+      color: #5B6A8F;
+      font-weight: 600;
+    }
+
+    .card strong {
+      display: block;
+      font-size: 2.5rem;
+      margin-top: 4px;
+      background: linear-gradient(135deg, var(--indigo), var(--violet));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    #chart,
+    .qr-card {
+      background: white;
+      color: var(--ink);
+      border-radius: 18px;
+      padding: 18px;
+      margin-top: 18px;
+    }
+
+    #bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 3px;
+      height: 100px;
+      margin-top: 10px;
+    }
+
+    #bars div {
+      flex: 1;
+      min-height: 2px;
+      background: linear-gradient(180deg, var(--indigo), var(--violet));
+      border-radius: 3px 3px 0 0;
+    }
+
+    .qr-layout {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .qr-layout img {
+      width: 190px;
+      height: 190px;
+      object-fit: contain;
+      background: white;
+    }
+
+    .qr-info {
+      flex: 1;
+      min-width: 220px;
+    }
+
+    .qr-info p {
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
+
 <body>
 <main>
-  <h1>Server metrics <span id="state" class="down">Connecting</span></h1>
-  <p>Updates every second. No need to reload.</p>
-  <div class="cards">
-    <div class="card"><small>Active connections</small><strong id="conn">0</strong></div>
-    <div class="card"><small>Messages per second</small><strong id="mps">0</strong></div>
-    <div class="card"><small>Total messages</small><strong id="total">0</strong></div>
-  </div>
-  <div id="chart"><small>Messages per second, last 30 seconds</small><div id="bars"></div></div>
+  <h1>
+    Server Dashboard
+    <span id="state" class="down">Connecting</span>
+  </h1>
+
+  <p>Live server information. This page updates automatically.</p>
+
+  <nav class="top-links">
+    <a href="/index.html">Open Chat Website</a>
+    <a href="/metrics.html">Refresh Dashboard</a>
+  </nav>
+
+  <section class="cards">
+    <div class="card">
+      <small>Active connections</small>
+      <strong id="conn">0</strong>
+    </div>
+
+    <div class="card">
+      <small>Messages per second</small>
+      <strong id="mps">0</strong>
+    </div>
+
+    <div class="card">
+      <small>Total messages</small>
+      <strong id="total">0</strong>
+    </div>
+  </section>
+
+  <section id="chart">
+    <strong>Messages per second — last 30 seconds</strong>
+    <div id="bars"></div>
+  </section>
+
+  <section class="qr-card">
+    <h2>Open the chat on your phone</h2>
+
+    <div class="qr-layout">
+      <img src="/qr.svg" alt="QR code for the chat website">
+
+      <div class="qr-info">
+        <p>Scan this QR code using your phone's camera.</p>
+
+        <p>
+          <strong>Chat website:</strong><br>
+          <a id="chat-link" href="/index.html">Loading address...</a>
+        </p>
+
+        <p>
+          <strong>Dashboard:</strong><br>
+          <a id="dashboard-link" href="/metrics.html">Loading address...</a>
+        </p>
+
+        <p id="network-note">
+          Connect your phone and laptop to the same Wi-Fi network.
+        </p>
+      </div>
+    </div>
+  </section>
 </main>
+
 <script>
-  // Reads the server's /stats page once per second and updates the numbers.
-  const history = Array(30).fill(0);
-  async function refresh() {
-    const state = document.getElementById("state");
+  const historyValues = Array(30).fill(0);
+
+  async function loadLinks() {
     try {
-      const s = await (await fetch("/stats", { cache: "no-store" })).json();
-      document.getElementById("conn").textContent = s.active_connections;
-      document.getElementById("mps").textContent = s.messages_per_second;
-      document.getElementById("total").textContent = s.total_messages;
-      history.push(s.messages_per_second); history.shift();
-      const max = Math.max(1, ...history);
-      document.getElementById("bars").innerHTML = history.map(v => '<div style="height:' + (v / max * 100) + '%"></div>').join("");
-      state.textContent = "Live"; state.className = "live";
-    } catch (e) {
-      state.textContent = "Server unreachable"; state.className = "down";
+      const response = await fetch("/info", { cache: "no-store" });
+
+      if (!response.ok) {
+        throw new Error("Could not load server information");
+      }
+
+      const info = await response.json();
+
+      const chatLink = document.getElementById("chat-link");
+      chatLink.href = info.chat_url;
+      chatLink.textContent = info.chat_url;
+
+      const dashboardLink = document.getElementById("dashboard-link");
+      dashboardLink.href = info.dashboard_url;
+      dashboardLink.textContent = info.dashboard_url;
+    } catch (error) {
+      document.getElementById("network-note").textContent =
+        "Could not load the network addresses. Check that the server is running.";
     }
   }
-  refresh(); setInterval(refresh, 1000);
+
+  async function refreshMetrics() {
+    const state = document.getElementById("state");
+
+    try {
+      const response = await fetch("/stats", { cache: "no-store" });
+
+      if (!response.ok) {
+        throw new Error("Metrics request failed");
+      }
+
+      const data = await response.json();
+
+      document.getElementById("conn").textContent =
+        data.active_connections;
+
+      document.getElementById("mps").textContent =
+        data.messages_per_second;
+
+      document.getElementById("total").textContent =
+        data.total_messages;
+
+      historyValues.push(data.messages_per_second);
+      historyValues.shift();
+
+      const maximum = Math.max(1, ...historyValues);
+
+      document.getElementById("bars").innerHTML =
+        historyValues.map(value => {
+          const height = Math.max(2, value / maximum * 100);
+          return `<div style="height:${height}%"></div>`;
+        }).join("");
+
+      state.textContent = "Live";
+      state.className = "live";
+
+    } catch (error) {
+      state.textContent = "Server unreachable";
+      state.className = "down";
+    }
+  }
+
+  loadLinks();
+  refreshMetrics();
+
+  setInterval(refreshMetrics, 1000);
 </script>
 </body>
 </html>
+
