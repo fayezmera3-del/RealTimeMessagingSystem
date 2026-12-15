@@ -1,18 +1,26 @@
-# C2 - Client Interface (Student 2)
 
-Mobile-friendly web client (HTML/CSS/JavaScript) that talks to the server over a WebSocket.
+# C2 — Client Interface (Student 2)
+
+Mobile-friendly web client built with HTML, CSS and JavaScript.
 
 ## Files
-- index.html: login screen
-- chat.html: chat page (people, groups, conversation)
-- css/style.css: mobile-first layout
-- js/ws_client.js: WebSocket connection, reconnect, offline queue
-- js/group_chat.js: group chat interface
-- js/ui.js: draws the screen, keeps one chat log per person or group, ignores duplicate message IDs
-- Emoji picker: smiley button next to the message box (code in js/app.js)
-- js/app.js: starts the app and handles each message type from the server
+
+- `index.html` — login screen.
+- `chat.html` — chat page.
+- `css/style.css` — page styling.
+- `js/ws_client.js` — WebSocket connection and reconnection.
+- `js/group_chat.js` — group chat functions.
+- `js/protocol_b.js` — browser implementation of Protocol B.
+- `js/ui.js` — displays users, groups and messages.
+- `js/app.js` — starts the application and handles server messages.
+- `metrics.html` — server dashboard with metrics and QR code.
 
 ## How it works
-- Messages are JSON: login, message, join_group, ack (sent); user_list, message, history, ack, error (received)
-- Server address is set in js/ws_client.js (WS_URL)
-- See docs/INTERFACES.md for the exact message format
+
+- The browser connects to the Python server using WebSocket.
+- The user chooses Protocol A or Protocol B on the login page.
+- The client sends login, message, group and acknowledgement messages.
+- The client receives messages, history, user lists, group lists and errors.
+- The client reconnects when the connection is interrupted.
+
+See `../docs/INTERFACES.md` for the message formats.
