@@ -49,20 +49,19 @@ protocols = {}
 # Group name -> set of usernames
 groups = {}
 
+# Group name -> creator username
+group_creators = {}
+
 
 def get_lan_ip():
     """Find this computer's local network IP address."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     try:
-        # This determines the network interface used for the route.
-        # It does not send an application message to this address.
         sock.connect(("8.8.8.8", 80))
         return sock.getsockname()[0]
-
     except OSError:
         return "127.0.0.1"
-
     finally:
         sock.close()
 
@@ -90,7 +89,7 @@ def make_qr_svg():
 
 
 class ClientFiles(SimpleHTTPRequestHandler):
-    """Serve the browser client and the server information endpoints."""
+    """Serve the browser client and server information endpoints."""
 
     def send_bytes(self, data, content_type):
         self.send_response(200)
@@ -134,7 +133,7 @@ class ClientFiles(SimpleHTTPRequestHandler):
 
 
 def init_storage():
-    """Initialize the database and load saved group memberships."""
+    """Initialize the database and load saved groups and creators."""
     db.init_db()
     delivery.init(db.DB_PATH)
 
@@ -149,7 +148,17 @@ def init_storage():
             """
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS group_creators (
+                name TEXT PRIMARY KEY,
+                creator TEXT NOT NULL
+            )
+            """
+        )
+
         groups.clear()
+        group_creators.clear()
 
         rows = conn.execute(
             "SELECT name, username FROM server_memberships"
@@ -157,6 +166,13 @@ def init_storage():
 
         for group_name, username in rows:
             groups.setdefault(group_name, set()).add(username)
+
+        creator_rows = conn.execute(
+            "SELECT name, creator FROM group_creators"
+        ).fetchall()
+
+        for group_name, creator in creator_rows:
+            group_creators[group_name] = creator
 
 
 def join(group_name, username):
@@ -227,12 +243,30 @@ def groups_for_user(username):
     )
 
 
+async def send_group_list(username):
+    """Send the updated group list to all devices of one user."""
+    user_sockets = [
+        ws
+        for ws, current_username in sessions.items()
+        if current_username == username
+    ]
+
+    await broadcast(
+        user_sockets,
+        {
+            "type": "group_list",
+            "groups": groups_for_user(username),
+        },
+    )
+
+
 async def handle(ws, message):
     """Process one message received from a client."""
     kind = message.get("type")
     username = sessions.get(ws)
 
-    # LOGIN
+    # ---------------- LOGIN ----------------
+
     if kind == "login" and username is None:
         username = required_string(message, "username")
         password = required_string(
@@ -298,13 +332,11 @@ async def handle(ws, message):
     # ---------------- CREATE GROUP ----------------
 
     if kind == "create_group":
-
         group_name = required_string(message, "group")
 
         if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
             raise ValueError("Invalid group name")
 
-        # Do not allow a second group with the same name.
         if group_name in groups:
             raise ValueError("A group with this name already exists")
 
@@ -317,7 +349,6 @@ async def handle(ws, message):
         members = [username]
 
         for member in selected_members:
-
             if not isinstance(member, str):
                 raise ValueError("Invalid group member")
 
@@ -332,43 +363,81 @@ async def handle(ws, message):
             if member not in members:
                 members.append(member)
 
-        # Save the group membership for every selected user.
-        for member in members:
-            join(group_name, member)
+        # Save all memberships and the creator in the database.
+        with closing(sqlite3.connect(db.DB_PATH, timeout=5)) as conn, conn:
+            for member in members:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO server_memberships(name, username)
+                    VALUES (?, ?)
+                    """,
+                    (group_name, member),
+                )
 
-        # Send the updated group list to every connected device
-        # belonging to a group member.
-        for member in members:
-
-            member_sockets = [
-                socket
-                for socket, current_username in sessions.items()
-                if current_username == member
-            ]
-
-            await broadcast(
-                member_sockets,
-                {
-                    "type": "group_list",
-                    "groups": groups_for_user(member),
-                },
+            conn.execute(
+                """
+                INSERT INTO group_creators(name, creator)
+                VALUES (?, ?)
+                """,
+                (group_name, username),
             )
+
+        # Update the in-memory group information.
+        groups[group_name] = set(members)
+        group_creators[group_name] = username
+
+        # Update every connected device belonging to a group member.
+        for member in members:
+            await send_group_list(member)
 
         return
 
-    # JOIN GROUP
-    if kind == "join_group":
+    # ---------------- ADD MEMBER ----------------
+
+    if kind == "add_member":
         group_name = required_string(message, "group")
+        new_member = required_string(message, "username")
 
         if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
             raise ValueError("Invalid group name")
 
-        # Check that the group already exists.
+        if not re.fullmatch(r"[A-Za-z0-9_]{2,20}", new_member):
+            raise ValueError("Invalid username")
+
         if group_name not in groups:
             raise ValueError("Group does not exist")
 
-        # Add the logged-in user to the existing group.
-        join(group_name, username)
+        # Only the original creator can add members.
+        if group_creators.get(group_name) != username:
+            raise ValueError("Only the group creator can add members")
+
+        if not user_repo.user_exists(new_member):
+            raise ValueError("Unknown user: " + new_member)
+
+        # Save the new membership.
+        join(group_name, new_member)
+
+        # Update the new member's devices automatically.
+        await send_group_list(new_member)
+
+        # Also refresh the creator's group list.
+        await send_group_list(username)
+
+        return
+
+    # ---------------- JOIN GROUP ----------------
+
+    if kind == "join_group":
+        group_name = required_string(message, "group")
+
+        # General is the public group. Other groups require
+        # their creator to add new members.
+        if group_name != "General":
+            raise ValueError(
+                "Only the group creator can add members to this group"
+            )
+
+        join("General", username)
 
         await send(
             ws,
@@ -379,7 +448,8 @@ async def handle(ws, message):
         )
         return
 
-    # MESSAGE ACKNOWLEDGEMENT
+    # ---------------- MESSAGE ACKNOWLEDGEMENT ----------------
+
     if kind == "ack":
         message_id = required_string(message, "id")
         sender = delivery.acked(message_id, username)
@@ -400,7 +470,8 @@ async def handle(ws, message):
             )
         return
 
-    # CHAT MESSAGE
+    # ---------------- CHAT MESSAGE ----------------
+
     if kind != "message":
         raise ValueError("Unknown or unexpected message type")
 
