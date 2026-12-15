@@ -1,3 +1,4 @@
+
 /* app.js - starts everything and connects the buttons to the code. */
 
 const me = sessionStorage.getItem("username");
@@ -91,6 +92,8 @@ Client.onStatus = online => UI.setStatus(online);
 
 Client.connect(me, password);
 
+// ---------------- SEND MESSAGE ----------------
+
 function sendMessage() {
   const input = document.getElementById("msg-input");
   const text = input.value;
@@ -135,6 +138,8 @@ msgInput.oninput = () => {
     Math.min(msgInput.scrollHeight, 120) + "px";
 };
 
+// ---------------- NAVIGATION ----------------
+
 document.getElementById("back-btn").onclick = () => UI.showList();
 
 document.getElementById("new-group-btn").onclick = () => {
@@ -144,31 +149,71 @@ document.getElementById("new-group-btn").onclick = () => {
     UI.open(key);
   }
 };
-document.getElementById("join-group-btn").onclick = () => {
-  const name = (prompt("Enter the name of the group you want to join:") || "").trim();
 
-  if (!name) {
-    return;
-  }
+// ---------------- ADD MEMBER ----------------
 
-  if (!/^[A-Za-z0-9_ ]{2,20}$/.test(name)) {
-    alert("Group name must contain 2 to 20 letters, numbers, spaces or underscores.");
-    return;
-  }
+const addMemberButton = document.getElementById("add-member-btn");
 
-  if (Groups.names.includes(name)) {
-    alert("You are already a member of this group.");
-    return;
-  }
+if (addMemberButton) {
+  addMemberButton.onclick = () => {
 
-  Client.send({
-    type: "join_group",
-    group: name
-  });
-};
+    // The user must open a group first.
+    if (!UI.current || !Groups.isGroup(UI.current)) {
+      alert("Please open a group first.");
+      return;
+    }
+
+    const groupName = Groups.label(UI.current);
+
+    // Get registered users except the current user.
+    const registered = UI.registered.filter(
+      user => user !== me
+    );
+
+    if (registered.length === 0) {
+      alert("No other registered users are available.");
+      return;
+    }
+
+    // Ask the creator which registered user to add.
+    const answer = prompt(
+      "Group: " + groupName +
+      "\n\nRegistered users:\n\n" +
+      registered.join("\n") +
+      "\n\nEnter the username you want to add:"
+    );
+
+    if (answer === null) {
+      return;
+    }
+
+    const newMember = answer.trim();
+
+    if (!newMember) {
+      alert("Please enter a username.");
+      return;
+    }
+
+    if (!registered.includes(newMember)) {
+      alert("This username is not registered: " + newMember);
+      return;
+    }
+
+    // Ask the server to add the selected member.
+    Client.send({
+      type: "add_member",
+      group: groupName,
+      username: newMember
+    });
+  };
+} else {
+  console.error("Add Member button was not found in chat.html");
+}
+
 UI.renderLists();
 
-// Emoji picker.
+// ---------------- EMOJI PICKER ----------------
+
 const EMOJIS = [
   "😀", "😂", "🤣", "😊", "😍", "😘", "😎", "🤩",
   "🥳", "😉", "🙂", "😅", "😢", "😭", "😡", "😴",
