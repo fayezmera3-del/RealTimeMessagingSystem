@@ -1,23 +1,48 @@
-/* group_chat.js - group chat interface (needs Student 1's server to forward group messages). */
+/* group_chat.js - group chat interface. */
 
 const Groups = {
-  names: ["General"],                        // groups shown in the sidebar
-  key(name) { return "group:" + name; },     // chat key, also used as the "to" field
-  isGroup(key) { return key.startsWith("group:"); },
-  label(key) { return key.replace("group:", ""); },
+  names: ["General"],
 
-  join(name) {
-    if (!this.names.includes(name)) this.names.push(name);
-    Client.send({ type: "join_group", group: name });
+  key(name) {
+    return "group:" + name;
   },
 
-  // The server tells us every group we belong to (after login): show them all.
-  setAll(list) { list.forEach(n => { if (!this.names.includes(n)) this.names.push(n); }); },
+  isGroup(key) {
+    return key.startsWith("group:");
+  },
 
-  // Asks for a name, joins the group, returns its chat key (or null).
+  label(key) {
+    return key.replace("group:", "");
+  },
+
+  join(name) {
+    if (!this.names.includes(name)) {
+      this.names.push(name);
+    }
+
+    Client.send({
+      type: "join_group",
+      group: name
+    });
+  },
+
+  // Restore the groups saved by the server.
+  setAll(list) {
+    list.forEach(name => {
+      if (!this.names.includes(name)) {
+        this.names.push(name);
+      }
+    });
+  },
+
   create() {
     const name = (prompt("Group name") || "").trim();
-    if (!/^[A-Za-z0-9_ ]{2,20}$/.test(name)) return null;
+
+    if (!/^[A-Za-z0-9_ ]{2,20}$/.test(name)) {
+      alert("Group name must contain 2 to 20 letters, numbers, spaces or underscores.");
+      return null;
+    }
+
     this.join(name);
     return this.key(name);
   }
