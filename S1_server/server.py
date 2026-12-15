@@ -1,3 +1,4 @@
+
 """LAN messaging server.
 
 Run from the repository root:
@@ -5,13 +6,17 @@ Run from the repository root:
 """
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, suppress
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import logging
 from pathlib import Path
+import qrcode
+from qrcode.image.svg import SvgPathImage
 import re
+import socket
 import sqlite3
 import sys
 from threading import Thread
@@ -31,6 +36,9 @@ from S4_database import db, message_repo, user_repo
 from SC3_protocols import delivery, protocol_a, protocol_b
 
 
+HTTP_PORT = 8000
+WS_PORT = 8765
+
 # WebSocket -> username
 sessions = {}
 
@@ -41,35 +49,95 @@ protocols = {}
 groups = {}
 
 
+def get_lan_ip():
+    """Find this computer's local network IP address."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    try:
+        # This determines the network interface used for the route.
+        # It does not send an application message to this address.
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+
+    except OSError:
+        return "127.0.0.1"
+
+    finally:
+        sock.close()
+
+
+def get_chat_url():
+    """Return the address that phones on the same Wi-Fi can open."""
+    return f"http://{get_lan_ip()}:{HTTP_PORT}/index.html"
+
+
+def make_qr_svg():
+    """Create an SVG QR code for the chat website."""
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=4,
+    )
+    qr.add_data(get_chat_url())
+    qr.make(fit=True)
+
+    output = BytesIO()
+    image = qr.make_image(image_factory=SvgPathImage)
+    image.save(output)
+    return output.getvalue()
+
+
 class ClientFiles(SimpleHTTPRequestHandler):
+    """Serve the browser client and the server information endpoints."""
 
-    def do_GET(self):
-
-        if urlsplit(self.path).path != "/stats":
-            return super().do_GET()
-
-        data = json.dumps(stats.get_stats()).encode("utf-8")
-
+    def send_bytes(self, data, content_type):
         self.send_response(200)
-        self.send_header(
-            "Content-Type",
-            "application/json; charset=utf-8"
-        )
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-
         self.wfile.write(data)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+
+        if path == "/stats":
+            data = json.dumps(stats.get_stats()).encode("utf-8")
+            return self.send_bytes(
+                data,
+                "application/json; charset=utf-8",
+            )
+
+        if path == "/info":
+            ip = get_lan_ip()
+            information = {
+                "lan_ip": ip,
+                "chat_url": f"http://{ip}:{HTTP_PORT}/index.html",
+                "dashboard_url": f"http://{ip}:{HTTP_PORT}/metrics.html",
+                "qr_url": f"http://{ip}:{HTTP_PORT}/qr.svg",
+            }
+            data = json.dumps(information).encode("utf-8")
+            return self.send_bytes(
+                data,
+                "application/json; charset=utf-8",
+            )
+
+        if path == "/qr.svg":
+            return self.send_bytes(
+                make_qr_svg(),
+                "image/svg+xml; charset=utf-8",
+            )
+
+        return super().do_GET()
 
 
 def init_storage():
-    """Initialize database and load saved groups."""
-
+    """Initialize the database and load saved group memberships."""
     db.init_db()
     delivery.init(db.DB_PATH)
 
     with closing(sqlite3.connect(db.DB_PATH, timeout=5)) as conn, conn:
-
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS server_memberships (
@@ -91,13 +159,11 @@ def init_storage():
 
 
 def join(group_name, username):
-    """Add a user to a group and save membership."""
-
+    """Add a user to a group and save the membership."""
     if username in groups.get(group_name, set()):
         return
 
     with closing(sqlite3.connect(db.DB_PATH, timeout=5)) as conn, conn:
-
         conn.execute(
             """
             INSERT OR IGNORE INTO server_memberships(name, username)
@@ -111,23 +177,19 @@ def join(group_name, username):
 
 def get_codec(ws):
     """Return the protocol selected by this connection."""
-
     return protocols.get(ws, protocol_a)
 
 
 async def send(ws, message):
-    """Send a message using the connection's protocol."""
-
+    """Send a message using this connection's protocol."""
     try:
         await ws.send(get_codec(ws).encode(message))
-
     except ConnectionClosed:
         pass
 
 
 async def broadcast(sockets, message):
     """Send a message to multiple connections."""
-
     await asyncio.gather(
         *(send(ws, message) for ws in sockets)
     )
@@ -135,7 +197,6 @@ async def broadcast(sockets, message):
 
 async def presence():
     """Send online and registered users to connected clients."""
-
     await broadcast(
         list(sessions.keys()),
         {
@@ -148,7 +209,6 @@ async def presence():
 
 def required_string(message, key, strip=True):
     """Read and validate a required string."""
-
     value = message.get(key)
 
     if not isinstance(value, str) or not value.strip():
@@ -159,7 +219,6 @@ def required_string(message, key, strip=True):
 
 def groups_for_user(username):
     """Return all groups belonging to a user."""
-
     return sorted(
         group_name
         for group_name, members in groups.items()
@@ -168,21 +227,17 @@ def groups_for_user(username):
 
 
 async def handle(ws, message):
-    """Process a message received from a client."""
-
+    """Process one message received from a client."""
     kind = message.get("type")
     username = sessions.get(ws)
 
-    # ---------------- LOGIN ----------------
-
+    # LOGIN
     if kind == "login" and username is None:
-
         username = required_string(message, "username")
-
         password = required_string(
             message,
             "password",
-            strip=False
+            strip=False,
         )
 
         if not re.fullmatch(r"[A-Za-z0-9_]{2,20}", username):
@@ -201,10 +256,8 @@ async def handle(ws, message):
             raise ValueError("Wrong password")
 
         join("General", username)
-
         sessions[ws] = username
 
-        # FIX: Send all saved groups after login.
         await send(
             ws,
             {
@@ -213,23 +266,19 @@ async def handle(ws, message):
             },
         )
 
-        # Load previous messages.
+        # Load previous messages, but only groups this user belongs to.
         history = []
 
         for item in message_repo.get_history(username):
-
             recipient = item["to"]
 
             if recipient.startswith("group:"):
-
                 group_name = recipient[len("group:"):]
 
                 if username not in groups.get(group_name, set()):
                     continue
 
-            history.append(
-                dict(item, type="message")
-            )
+            history.append(dict(item, type="message"))
 
         await send(
             ws,
@@ -240,16 +289,13 @@ async def handle(ws, message):
         )
 
         await presence()
-
         return
 
     if username is None:
         raise ValueError("Log in first")
 
-    # ---------------- JOIN GROUP ----------------
-
+    # JOIN GROUP
     if kind == "join_group":
-
         group_name = required_string(message, "group")
 
         if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
@@ -257,7 +303,6 @@ async def handle(ws, message):
 
         join(group_name, username)
 
-        # FIX: Send the complete updated group list.
         await send(
             ws,
             {
@@ -265,19 +310,14 @@ async def handle(ws, message):
                 "groups": groups_for_user(username),
             },
         )
-
         return
 
-    # ---------------- ACKNOWLEDGEMENT ----------------
-
+    # MESSAGE ACKNOWLEDGEMENT
     if kind == "ack":
-
         message_id = required_string(message, "id")
-
         sender = delivery.acked(message_id, username)
 
         if sender:
-
             sender_sockets = [
                 socket
                 for socket, current_username in sessions.items()
@@ -291,22 +331,19 @@ async def handle(ws, message):
                     "id": message_id,
                 },
             )
-
         return
 
-    # ---------------- CHAT MESSAGE ----------------
-
+    # CHAT MESSAGE
     if kind != "message":
         raise ValueError("Unknown or unexpected message type")
 
     message_id = required_string(message, "id")
     target = required_string(message, "to")
 
-    # Preserve spaces and newlines in message text.
     body = required_string(
         message,
         "text",
-        strip=False
+        strip=False,
     )
 
     timestamp = message.get("timestamp")
@@ -327,18 +364,15 @@ async def handle(ws, message):
     ):
         raise ValueError("Invalid sender or timestamp")
 
-    # Find recipients.
+    # Find the recipients.
     if target.startswith("group:"):
-
         group_name = target[len("group:"):]
-
         recipients = groups.get(group_name, set())
 
         if username not in recipients:
             raise ValueError("Join this group before sending")
 
     else:
-
         if not re.fullmatch(r"[A-Za-z0-9_]{2,20}", target):
             raise ValueError("Invalid recipient")
 
@@ -347,9 +381,8 @@ async def handle(ws, message):
 
         recipients = {target}
 
-    # Check for an existing message ID.
+    # Check whether this message ID was already saved.
     with closing(sqlite3.connect(db.DB_PATH, timeout=5)) as conn:
-
         previous = conn.execute(
             """
             SELECT sender, recipient, text, ts
@@ -370,7 +403,6 @@ async def handle(ws, message):
         raise ValueError("Message ID already used")
 
     if not previous:
-
         chat_message = {
             "type": "message",
             "id": message_id,
@@ -381,13 +413,9 @@ async def handle(ws, message):
         }
 
         message_repo.save_message(chat_message)
-
         stats.message_accepted()
 
-        delivery.expect(
-            chat_message,
-            recipients
-        )
+        delivery.expect(chat_message, recipients)
 
         # Send to recipients and the sender's other devices.
         peers = [
@@ -413,7 +441,6 @@ async def handle(ws, message):
 
 async def connection(ws):
     """Handle one WebSocket connection."""
-
     stats.connection_change(1)
 
     query = parse_qs(urlsplit(ws.request.path).query)
@@ -425,13 +452,10 @@ async def connection(ws):
     )
 
     try:
-
         async for raw in ws:
-
             decoded_message = None
 
             try:
-
                 decoded_message = get_codec(ws).decode(raw)
 
                 if not isinstance(decoded_message, dict):
@@ -440,7 +464,6 @@ async def connection(ws):
                 await handle(ws, decoded_message)
 
             except (ValueError, RecursionError) as exc:
-
                 error_message = {
                     "type": "error",
                     "reason": str(exc),
@@ -455,7 +478,6 @@ async def connection(ws):
                 await send(ws, error_message)
 
             except sqlite3.Error:
-
                 logging.exception("Database operation failed")
 
                 await send(
@@ -470,9 +492,7 @@ async def connection(ws):
         pass
 
     finally:
-
         stats.connection_change(-1)
-
         protocols.pop(ws, None)
 
         if sessions.pop(ws, None) is not None:
@@ -480,73 +500,95 @@ async def connection(ws):
 
 
 async def resend_unacked():
-    """Resend unacknowledged messages to online users."""
-
+    """Resend unacknowledged messages to users who are online."""
     while True:
-
         await asyncio.sleep(5)
 
         online_users = set(sessions.values())
 
         for username, message in delivery.due(online_users):
-
             recipient_sockets = [
                 socket
                 for socket, current_username in sessions.items()
                 if current_username == username
             ]
 
-            await broadcast(
-                recipient_sockets,
-                message
-            )
+            await broadcast(recipient_sockets, message)
+
+
+def print_startup_information():
+    """Print the chat links, dashboard link, and a terminal QR code."""
+    ip = get_lan_ip()
+    chat_url = f"http://{ip}:{HTTP_PORT}/index.html"
+    dashboard_url = f"http://{ip}:{HTTP_PORT}/metrics.html"
+
+    print("\n" + "=" * 58)
+    print("REAL-TIME MESSAGING SYSTEM IS RUNNING")
+    print("=" * 58)
+    print(f"Chat website:  {chat_url}")
+    print(f"Dashboard:     {dashboard_url}")
+    print(f"QR code page:  http://{ip}:{HTTP_PORT}/qr.svg")
+    print(f"WebSocket:     ws://{ip}:{WS_PORT}")
+    print("\nScan this QR code with your phone:")
+    print("(Your phone and laptop must use the same Wi-Fi.)\n")
+
+    qr = qrcode.QRCode(box_size=1, border=2)
+    qr.add_data(chat_url)
+    qr.make(fit=True)
+    qr.print_ascii(invert=True)
+
+    print("\nKeep this terminal window open while using the chat.")
+    print("=" * 58 + "\n")
 
 
 async def main():
     """Start the HTTP and WebSocket servers."""
-
     init_storage()
 
-   
+    handler = partial(
+        ClientFiles,
+        directory=str(ROOT / "C2_client"),
+    )
 
-            asyncio.create_task(resend_unacked())
+    http_server = ThreadingHTTPServer(
+        ("0.0.0.0", HTTP_PORT),
+        handler,
+    )
 
-        async with serve(connection, "0.0.0.0", 8765, ...):   
+    http_thread = Thread(
+        target=http_server.serve_forever,
+        daemon=True,
+    )
+    http_thread.start()
 
-        handler = partial(
-            ClientFiles,
-            directory=str(ROOT / "C2_client"),
-        )
+    resend_task = None
 
-        with ThreadingHTTPServer(
-            ("0.0.0.0", 8000),
-            handler
-        ) as http_server:
+    try:
+        print_startup_information()
 
-            http_thread = Thread(
-                target=http_server.serve_forever,
-                daemon=True,
-            )
+        async with serve(
+            connection,
+            "0.0.0.0",
+            WS_PORT,
+        ):
+            resend_task = asyncio.create_task(resend_unacked())
+            await asyncio.Future()
 
-            http_thread.start()
+    finally:
+        if resend_task is not None:
+            resend_task.cancel()
 
-            print(
-                "Chat on port 8000 | WebSocket on 8765 | Metrics at /stats",
-                flush=True,
-            )
+            with suppress(asyncio.CancelledError):
+                await resend_task
 
-            try:
-                await asyncio.Future()
-
-            finally:
-                http_server.shutdown()
-                http_thread.join()
+        http_server.shutdown()
+        http_server.server_close()
+        http_thread.join()
 
 
 if __name__ == "__main__":
-
     try:
         asyncio.run(main())
-
     except KeyboardInterrupt:
-        pass
+        print("\nServer stopped.")
+
