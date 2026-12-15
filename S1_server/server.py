@@ -1,4 +1,3 @@
-
 """LAN messaging server.
 
 Run from the repository root:
@@ -716,6 +715,8 @@ async def main():
             connection,
             "0.0.0.0",
             WS_PORT,
+            ping_interval=5,
+            ping_timeout=5,
         ):
             resend_task = asyncio.create_task(resend_unacked())
             await asyncio.Future()
