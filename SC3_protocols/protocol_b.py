@@ -1,3 +1,4 @@
+
 r"""Protocol B: compact pipe-separated text messages.
 
 Each WebSocket text frame contains one message.
@@ -13,6 +14,7 @@ _FIELDS = {
     "login": ("L", ["username", "password"]),
     "message": ("M", ["id", "from", "to", "text", "timestamp"]),
     "join_group": ("G", ["group"]),
+    "add_member": ("N", ["group", "username"]),
     "ack": ("A", ["id"]),
     "delivered": ("D", ["id"]),
 }
@@ -90,7 +92,6 @@ def _required(message, key):
 def _encode_line(message):
     kind = message.get("type")
 
-    # Create group: C|group name|member1,member2
     if kind == "create_group":
         group = _required(message, "group")
         members = _required(message, "members")
@@ -201,7 +202,6 @@ def _decode_line(line):
 
         return message
 
-    # Create group request.
     if code == "C" and len(values) == 2:
         return {
             "type": "create_group",
