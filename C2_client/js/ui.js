@@ -91,7 +91,7 @@ const UI = {
     document.getElementById("send-btn").disabled = false;
     document.getElementById("emoji-btn").disabled = false;
     document.getElementById("app").className = "show-chat";
-    if (Groups.isGroup(key)) Groups.join(Groups.label(key));
+    
     this.renderLists(); this.renderMessages();
   },
 
