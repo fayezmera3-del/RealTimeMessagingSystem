@@ -1,3 +1,4 @@
+
 /* protocol_b.js - Protocol B (compact text) for the browser.
    Must stay identical to SC3_protocols/protocol_b.py. */
 
@@ -6,6 +7,7 @@ const ProtocolB = (() => {
     login: ["L", ["username", "password"]],
     message: ["M", ["id", "from", "to", "text", "timestamp"]],
     join_group: ["G", ["group"]],
+    add_member: ["N", ["group", "username"]],
     ack: ["A", ["id"]],
     delivered: ["D", ["id"]],
   };
@@ -53,7 +55,6 @@ const ProtocolB = (() => {
   }
 
   function encode(msg) {
-    // Create group: C|group name|member1,member2
     if (msg.type === "create_group") {
       if (!Array.isArray(msg.members)) {
         throw new Error("Group members must be an array");
@@ -107,7 +108,6 @@ const ProtocolB = (() => {
       return message;
     }
 
-    // Create group request.
     if (code === "C" && values.length === 2) {
       return {
         type: "create_group",
