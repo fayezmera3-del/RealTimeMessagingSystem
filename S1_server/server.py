@@ -295,6 +295,67 @@ async def handle(ws, message):
     if username is None:
         raise ValueError("Log in first")
 
+    # ---------------- CREATE GROUP ----------------
+
+    if kind == "create_group":
+
+        group_name = required_string(message, "group")
+
+        if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
+            raise ValueError("Invalid group name")
+
+        # Do not allow a second group with the same name.
+        if group_name in groups:
+            raise ValueError("A group with this name already exists")
+
+        selected_members = message.get("members")
+
+        if not isinstance(selected_members, list):
+            raise ValueError("Group members must be a list")
+
+        # The creator is automatically included.
+        members = [username]
+
+        for member in selected_members:
+
+            if not isinstance(member, str):
+                raise ValueError("Invalid group member")
+
+            member = member.strip()
+
+            if not re.fullmatch(r"[A-Za-z0-9_]{2,20}", member):
+                raise ValueError("Invalid username in group members")
+
+            if not user_repo.user_exists(member):
+                raise ValueError("Unknown user: " + member)
+
+            if member not in members:
+                members.append(member)
+
+        # Save the group membership for every selected user.
+        for member in members:
+            join(group_name, member)
+
+        # Send the updated group list to every connected device
+        # belonging to a group member.
+        for member in members:
+
+            member_sockets = [
+                socket
+                for socket, current_username in sessions.items()
+                if current_username == member
+            ]
+
+            await broadcast(
+                member_sockets,
+                {
+                    "type": "group_list",
+                    "groups": groups_for_user(member),
+                },
+            )
+
+        return
+
     # JOIN GROUP
     if kind == "join_group":
         group_name = required_string(message, "group")
@@ -517,7 +578,6 @@ async def resend_unacked():
             await broadcast(recipient_sockets, message)
 
 
-
 def print_startup_information():
     """Print the links and QR code, then open the pages in a browser."""
     ip = get_lan_ip()
@@ -549,7 +609,6 @@ def print_startup_information():
 
     print("\nKeep this terminal open while using the chat.")
     print("=" * 58 + "\n")
-
 
 
 async def main():
@@ -602,4 +661,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\nServer stopped.")
-
