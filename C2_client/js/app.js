@@ -144,7 +144,28 @@ document.getElementById("new-group-btn").onclick = () => {
     UI.open(key);
   }
 };
+document.getElementById("join-group-btn").onclick = () => {
+  const name = (prompt("Enter the name of the group you want to join:") || "").trim();
 
+  if (!name) {
+    return;
+  }
+
+  if (!/^[A-Za-z0-9_ ]{2,20}$/.test(name)) {
+    alert("Group name must contain 2 to 20 letters, numbers, spaces or underscores.");
+    return;
+  }
+
+  if (Groups.names.includes(name)) {
+    alert("You are already a member of this group.");
+    return;
+  }
+
+  Client.send({
+    type: "join_group",
+    group: name
+  });
+};
 UI.renderLists();
 
 // Emoji picker.
