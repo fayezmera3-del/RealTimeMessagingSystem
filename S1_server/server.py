@@ -130,6 +130,13 @@ class ClientFiles(SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
+    def log_message(self, format, *args):
+        # The dashboard asks for /stats every second. Keep those requests out of
+        # the terminal so the links and the QR code stay visible.
+        if urlsplit(self.path).path in ("/stats", "/info", "/qr.svg"):
+            return
+        super().log_message(format, *args)
+
 
 def init_storage():
     """Initialize the database and load saved groups and creators."""
