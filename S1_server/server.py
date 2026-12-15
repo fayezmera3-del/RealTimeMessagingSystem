@@ -517,29 +517,39 @@ async def resend_unacked():
             await broadcast(recipient_sockets, message)
 
 
+
 def print_startup_information():
-    """Print the chat links, dashboard link, and a terminal QR code."""
+    """Print the links and QR code, then open the pages in a browser."""
     ip = get_lan_ip()
+
     chat_url = f"http://{ip}:{HTTP_PORT}/index.html"
     dashboard_url = f"http://{ip}:{HTTP_PORT}/metrics.html"
+    qr_url = f"http://{ip}:{HTTP_PORT}/qr.svg"
 
     print("\n" + "=" * 58)
     print("REAL-TIME MESSAGING SYSTEM IS RUNNING")
     print("=" * 58)
-    print(f"Chat website:  {chat_url}")
+
+    print(f"\nChat website:  {chat_url}")
     print(f"Dashboard:     {dashboard_url}")
-    print(f"QR code page:  http://{ip}:{HTTP_PORT}/qr.svg")
+    print(f"QR code page:  {qr_url}")
     print(f"WebSocket:     ws://{ip}:{WS_PORT}")
-    print("\nScan this QR code with your phone:")
-    print("(Your phone and laptop must use the same Wi-Fi.)\n")
+
+    print("\nOpening the chat website and dashboard...")
+
+    webbrowser.open_new_tab(chat_url)
+    webbrowser.open_new_tab(dashboard_url)
+
+    print("\nScan this QR code with your phone:\n")
 
     qr = qrcode.QRCode(box_size=1, border=2)
     qr.add_data(chat_url)
     qr.make(fit=True)
     qr.print_ascii(invert=True)
 
-    print("\nKeep this terminal window open while using the chat.")
+    print("\nKeep this terminal open while using the chat.")
     print("=" * 58 + "\n")
+
 
 
 async def main():
