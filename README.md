@@ -111,6 +111,38 @@ python SC3_protocols/benchmark/load_test.py localhost
 
 The load test creates many test users and groups. Stop the server and delete `S4_database/chat.db` afterwards to start with a clean database.
 
+## Performance evaluation
+
+### Metric 2: Latency
+
+**Setup:** `SC3_protocols/benchmark/load_test.py`, one sender and one receiver, 200 private messages per protocol. Time is measured from send until the receiver gets the message. Measured on localhost.
+
+| Protocol | Average (ms) | Median (ms) | p95 (ms) | Max (ms) |
+|---|---|---|---|---|
+| A (JSON) | 13.63 | 13.72 | 16.06 | 18.36 |
+| B (compact) | 14.26 | 14.85 | 16.26 | 17.45 |
+
+**Explanation:**
+- Both protocols deliver a message in about 14 ms, with almost the same spread.
+- With one sender and one receiver, B's extra parsing cost is too small to notice, so the protocol choice does not affect latency here.
+
+### Metric 3: Scalability
+
+**Setup:** `load_test.py`, N clients online, one group message sent by one of them. Time is measured until every other client has received it. Measured on localhost.
+
+| Clients (N) | A: all received (ms) | B: all received (ms) | Delivered |
+|---|---|---|---|
+| 10 | 9.3 | 13.4 | 9/9 |
+| 50 | 38.1 | 677.4 | 49/49 |
+| 100 | 251.2 | 7328.8 | 99/99 |
+
+**Explanation:**
+- Every message reached every client at every size, so no messages were lost.
+- With 10 clients the two protocols perform the same.
+- B slows down sharply as clients grow: 7.3 s vs 0.25 s at 100 clients.
+- The reason is B's parser. It is hand-written Python that reads one character at a time, while A uses Python's C-based `json` module.
+- In this test, that parsing cost is repeated for every client in the group, so it adds up quickly.
+  
 ## If a phone cannot open the page
 
 - Check that the phone and the laptop are on the same Wi-Fi network, with mobile data turned off.
