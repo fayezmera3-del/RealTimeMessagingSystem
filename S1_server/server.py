@@ -356,28 +356,28 @@ async def handle(ws, message):
 
         return
 
-   # JOIN GROUP
-if kind == "join_group":
-    group_name = required_string(message, "group")
+    # JOIN GROUP
+    if kind == "join_group":
+        group_name = required_string(message, "group")
 
-    if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
-        raise ValueError("Invalid group name")
+        if not re.fullmatch(r"[A-Za-z0-9_ ]{2,20}", group_name):
+            raise ValueError("Invalid group name")
 
-    # Check that the group already exists.
-    if group_name not in groups:
-        raise ValueError("Group does not exist")
+        # Check that the group already exists.
+        if group_name not in groups:
+            raise ValueError("Group does not exist")
 
-    # Add the logged-in user to the existing group.
-    join(group_name, username)
+        # Add the logged-in user to the existing group.
+        join(group_name, username)
 
-    await send(
-        ws,
-        {
-            "type": "group_list",
-            "groups": groups_for_user(username),
-        },
-    )
-    return
+        await send(
+            ws,
+            {
+                "type": "group_list",
+                "groups": groups_for_user(username),
+            },
+        )
+        return
 
     # MESSAGE ACKNOWLEDGEMENT
     if kind == "ack":
