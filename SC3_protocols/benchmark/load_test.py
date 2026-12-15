@@ -69,9 +69,10 @@ async def scalability(proto, n):
     names = [f"sc{proto}{n}x{i}r{RUN}" for i in range(n)]
     sockets = await asyncio.gather(*(open_client(name, proto) for name in names))
     group = f"bench{proto}{n}{RUN}"   # a fresh group per test, so old test users do not count
-    for ws in sockets:
-        await ws.send(codec.encode({"type": "join_group", "group": group}))
-    await asyncio.sleep(1)  # the joins are processed
+    # Only a group's creator can add members, so the first client creates the group
+    # and adds all the other clients (they are registered by their logins above).
+    await sockets[0].send(codec.encode({"type": "create_group", "group": group, "members": names[1:]}))
+    await asyncio.sleep(1)  # the group is created and saved
     mid = f"{names[0]}-group"
     start = time.perf_counter()
     await sockets[0].send(codec.encode({"type": "message", "id": mid, "from": names[0], "to": "group:" + group,
