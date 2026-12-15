@@ -1,4 +1,3 @@
-
 # Interfaces between team members
 
 Everyone follows this document so that all project parts connect correctly.
@@ -40,7 +39,9 @@ All phones and the laptop must be connected to the same Wi-Fi network.
 |---|---|
 | `login` | `username`, `password` |
 | `message` | `id`, `from`, `to`, `text`, `timestamp` |
-| `join_group` | `group` |
+| `create_group` | `group`, `members` (list of usernames) |
+| `add_member` | `group`, `username` |
+| `join_group` | `group` (only for the public group `General`) |
 | `ack` | `id` |
 
 The password must contain between 4 and 64 characters.
@@ -70,6 +71,10 @@ A username must contain 2 to 20 letters, numbers or underscores.
 - The client uses message IDs to avoid displaying the same message twice.
 - When a user reconnects, the server sends the available message history.
 - Group history is sent only to users who belong to that group.
+- `join_group` works only for the public group `General`.
+- A group is created with `create_group`. The creator is added automatically and chooses the other members.
+- Only the group creator can add members with `add_member`.
+- A group name contains 2 to 20 letters, numbers, spaces or underscores.
 
 ## 6. Protocols
 
@@ -91,7 +96,7 @@ Example login message:
 
 Protocol B uses compact text messages with fields separated by `|`.
 
-The characters `|`, backslash and newline are escaped.
+The characters `|`, backslash, newline and carriage return are escaped.
 
 Important message codes:
 
@@ -99,6 +104,8 @@ Important message codes:
 |---|---|
 | `L` | Login |
 | `M` | Chat message |
+| `C` | Create group (`C\|group\|member1,member2`) |
+| `N` | Add member to a group |
 | `G` | Join group |
 | `A` | Acknowledgement |
 | `D` | Delivered |
