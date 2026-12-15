@@ -53,6 +53,19 @@ const ProtocolB = (() => {
   }
 
   function encode(msg) {
+    // Create group: C|group name|member1,member2
+    if (msg.type === "create_group") {
+      if (!Array.isArray(msg.members)) {
+        throw new Error("Group members must be an array");
+      }
+
+      return [
+        "C",
+        esc(msg.group),
+        esc(msg.members.join(","))
+      ].join("|");
+    }
+
     const fields = FIELDS[msg.type];
 
     if (!fields) {
@@ -94,6 +107,15 @@ const ProtocolB = (() => {
       return message;
     }
 
+    // Create group request.
+    if (code === "C" && values.length === 2) {
+      return {
+        type: "create_group",
+        group: values[0],
+        members: values[1] ? values[1].split(",") : []
+      };
+    }
+
     if (code === "U" && values.length === 2) {
       const list = value => value ? value.split(",") : [];
 
@@ -104,7 +126,6 @@ const ProtocolB = (() => {
       };
     }
 
-    // Saved group list sent by the server.
     if (code === "J" && values.length === 1) {
       return {
         type: "group_list",
