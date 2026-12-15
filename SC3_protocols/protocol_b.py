@@ -24,7 +24,6 @@ _CODES = {
 
 
 def _escape(value):
-
     return (
         str(value)
         .replace("\\", "\\\\")
@@ -35,14 +34,11 @@ def _escape(value):
 
 
 def _unescape(value):
-
     result = []
     index = 0
 
     while index < len(value):
-
         if value[index] == "\\" and index + 1 < len(value):
-
             next_char = value[index + 1]
 
             result.append(
@@ -50,9 +46,7 @@ def _unescape(value):
             )
 
             index += 2
-
         else:
-
             result.append(value[index])
             index += 1
 
@@ -61,28 +55,23 @@ def _unescape(value):
 
 def _split(line):
     """Split at unescaped pipes."""
-
     parts = []
     current = []
     index = 0
 
     while index < len(line):
-
         char = line[index]
 
         if char == "\\" and index + 1 < len(line):
-
             current.append(line[index:index + 2])
             index += 2
 
         elif char == "|":
-
             parts.append("".join(current))
             current = []
             index += 1
 
         else:
-
             current.append(char)
             index += 1
 
@@ -92,7 +81,6 @@ def _split(line):
 
 
 def _required(message, key):
-
     if key not in message:
         raise ValueError(f"Missing {key}")
 
@@ -100,11 +88,24 @@ def _required(message, key):
 
 
 def _encode_line(message):
-
     kind = message.get("type")
 
-    if kind in _FIELDS:
+    # Create group: C|group name|member1,member2
+    if kind == "create_group":
+        group = _required(message, "group")
+        members = _required(message, "members")
 
+        if not isinstance(members, list):
+            raise ValueError("Group members must be a list")
+
+        return (
+            "C|"
+            + _escape(group)
+            + "|"
+            + _escape(",".join(members))
+        )
+
+    if kind in _FIELDS:
         code, names = _FIELDS[kind]
 
         return "|".join(
@@ -114,9 +115,7 @@ def _encode_line(message):
             ]
         )
 
-    # Online and registered users.
     if kind == "user_list":
-
         users = _required(message, "users")
         registered = message.get("registered", users)
 
@@ -130,9 +129,7 @@ def _encode_line(message):
             + _escape(",".join(registered))
         )
 
-    # FIX: Saved group list.
     if kind == "group_list":
-
         groups = _required(message, "groups")
 
         if not isinstance(groups, list):
@@ -141,7 +138,6 @@ def _encode_line(message):
         return "J|" + _escape(",".join(groups))
 
     if kind == "error":
-
         reason = _escape(_required(message, "reason"))
 
         extra_id = (
@@ -157,12 +153,10 @@ def _encode_line(message):
 
 def encode(message):
     """Encode a dictionary into Protocol B text."""
-
     if not isinstance(message, dict):
         raise ValueError("A message must be a dictionary")
 
     if message.get("type") == "history":
-
         messages = _required(message, "messages")
 
         if not isinstance(messages, list):
@@ -171,7 +165,6 @@ def encode(message):
         lines = ["H"]
 
         for item in messages:
-
             if not isinstance(item, dict):
                 raise ValueError("Each history item must be a message")
 
@@ -186,14 +179,12 @@ def encode(message):
 
 
 def _decode_line(line):
-
     parts = _split(line)
 
     code = parts[0]
     values = parts[1:]
 
     if code in _CODES:
-
         kind, names = _CODES[code]
 
         if len(values) != len(names):
@@ -203,33 +194,35 @@ def _decode_line(line):
         message["type"] = kind
 
         if kind == "message":
-
             try:
                 message["timestamp"] = int(message["timestamp"])
-
             except (TypeError, ValueError) as exc:
                 raise ValueError("Invalid message timestamp") from exc
 
         return message
 
-    if code == "U" and len(values) == 2:
+    # Create group request.
+    if code == "C" and len(values) == 2:
+        return {
+            "type": "create_group",
+            "group": values[0],
+            "members": values[1].split(",") if values[1] else [],
+        }
 
+    if code == "U" and len(values) == 2:
         return {
             "type": "user_list",
             "users": values[0].split(",") if values[0] else [],
             "registered": values[1].split(",") if values[1] else [],
         }
 
-    # FIX: Decode the saved group list.
     if code == "J" and len(values) == 1:
-
         return {
             "type": "group_list",
             "groups": values[0].split(",") if values[0] else [],
         }
 
     if code == "E" and len(values) in (1, 2):
-
         message = {
             "type": "error",
             "reason": values[0],
@@ -245,12 +238,9 @@ def _decode_line(line):
 
 def decode(raw):
     """Decode Protocol B text into a dictionary."""
-
     if isinstance(raw, bytes):
-
         try:
             raw = raw.decode("utf-8")
-
         except UnicodeDecodeError as exc:
             raise ValueError("Protocol B data must be UTF-8") from exc
 
@@ -260,13 +250,10 @@ def decode(raw):
     lines = raw.split("\n")
 
     if lines[0] == "H":
-
         messages = []
 
         for line in lines[1:]:
-
             if line:
-
                 item = _decode_line(line)
 
                 if item.get("type") != "message":
