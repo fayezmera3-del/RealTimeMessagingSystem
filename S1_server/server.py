@@ -12,6 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 import logging
+import webbrowser
 from pathlib import Path
 import qrcode
 from qrcode.image.svg import SvgPathImage
