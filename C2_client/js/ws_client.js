@@ -1,5 +1,5 @@
 /* ws_client.js - talks to Student 1's server over a WebSocket.
-   Everything is sent as JSON. Message shapes must match docs/INTERFACES.md. */
+   Everything is sent as JSON or Protocol B. Message shapes must match docs/INTERFACES.md. */
 
 // The server's address. Default: same laptop that served this page, port 8765.
 // If Student 1 picks a different port, change it here (only place).
@@ -17,7 +17,18 @@ const Client = {
   onMessage: () => {},     // set by app.js
   onStatus: () => {},      // set by app.js
 
-  connect(user, password) { this.user = user; this.password = password; this._open(); },
+  connect(user, password) {
+    this.user = user;
+    this.password = password;
+    // Bring back messages that were not saved by the server before a page refresh.
+    this.unacked = new Map(JSON.parse(sessionStorage.getItem("unacked:" + user) || "[]"));
+    this._open();
+  },
+
+  // Keep the unacked messages, so a page refresh does not lose them.
+  save() {
+    sessionStorage.setItem("unacked:" + this.user, JSON.stringify([...this.unacked]));
+  },
 
   _open() {
     clearTimeout(this.timer);
@@ -34,8 +45,14 @@ const Client = {
     ws.onmessage = e => {
       try {
         const m = CODEC.decode(e.data);
-        if (m.type === "ack") this.unacked.delete(m.id);   // server saved it
-        if (m.type === "error" && m.id) this.unacked.delete(m.id);   // server refused it: stop retrying
+        if (m.type === "ack") {                 // server saved it
+          this.unacked.delete(m.id);
+          this.save();
+        }
+        if (m.type === "error" && m.id) {       // server refused it: stop retrying
+          this.unacked.delete(m.id);
+          this.save();
+        }
         this.onMessage(m);
       }
       catch (err) { console.error("Bad message from server", e.data); }
@@ -56,7 +73,10 @@ const Client = {
   },
 
   send(obj) {
-    if (obj.type === "message") this.unacked.set(obj.id, obj);  // keep until acked
+    if (obj.type === "message") {
+      this.unacked.set(obj.id, obj);  // keep until acked
+      this.save();
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(CODEC.encode(obj));
     else if (obj.type !== "message") this.queue.push(obj);      // messages resend from unacked
   },
