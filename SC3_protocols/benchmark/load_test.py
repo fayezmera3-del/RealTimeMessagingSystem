@@ -5,13 +5,13 @@
          python SC3_protocols/benchmark/load_test.py <laptop-ip>
      (use "localhost" on the laptop itself). Needs: pip install websockets
 
-Metric 1 - latency: one sender, one receiver, 200 private messages, per protocol.
-           Time from "send" until the receiver gets the message (ms).
-Metric 2 - scalability: N clients online, one group message, time until ALL others got it.
+History size - login + history replay time with 10, 100 and 1000 stored messages (median of 10 logins).
+Latency      - one sender, one receiver, 200 private messages, per protocol.
+               Time from "send" until the receiver gets the message (ms).
+Scalability  - N clients online, one group message, time until ALL others got it.
 Run it near the access point and far from it to get the "network conditions" metric.
 """
 import asyncio
-import json
 import os
 import statistics
 import sys
@@ -23,74 +23,115 @@ from websockets.asyncio.client import connect
 from SC3_protocols import protocol_a, protocol_b
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "localhost"
-RUN = str(int(time.time()))[-6:]   # makes usernames and ids unique for every run
-PROTOS = {"a": protocol_a, "b": protocol_b}
+RUN = format(int(time.time()) % 1000000, "d")  # new user names on every run
+PROTOCOLS = {"A": protocol_a, "B": protocol_b}
 
 
-async def open_client(name, proto):
-    ws = await connect(f"ws://{HOST}:8765/?proto={proto}", max_size=None)
-    await ws.send(PROTOS[proto].encode({"type": "login", "username": name, "password": "bench1234"}))
-    while PROTOS[proto].decode(await asyncio.wait_for(ws.recv(), 60))["type"] != "history":
-        pass  # the server sends "history" once the login is complete
-    return ws
+class Client:
+    def __init__(self, name, proto):
+        self.name, self.proto, self.codec = name, proto, PROTOCOLS[proto]
+
+    async def send(self, msg):
+        await self.ws.send(self.codec.encode(msg))
+
+    async def wait(self, kind, msg_id=None):
+        """Read until a message of this type (and id) arrives."""
+        while True:
+            msg = self.codec.decode(await asyncio.wait_for(self.ws.recv(), 30))
+            if msg["type"] == "error":
+                raise RuntimeError(msg["reason"])
+            if msg["type"] == kind and (msg_id is None or msg["id"] == msg_id):
+                return msg
+
+    async def login(self):
+        url = f"ws://{HOST}:8765/?proto={self.proto.lower()}"
+        self.ws = await connect(url, max_size=None)
+        await self.send({"type": "login", "username": self.name, "password": "test1234"})
+        history = await self.wait("history")
+        return len(history["messages"])
+
+    async def message(self, to, number):
+        msg_id = f"{self.name}-{number}"
+        await self.send({"type": "message", "id": msg_id, "from": self.name, "to": to,
+                         "text": "load test message", "timestamp": int(time.time() * 1000)})
+        return msg_id
+
+    async def receive(self, msg_id):
+        await self.wait("message", msg_id)
+        await self.send({"type": "ack", "id": msg_id})  # stops the server resending it
 
 
-async def next_message(ws, proto, wanted_id=None, timeout=15):
-    """Wait for a live chat message (skips history, user_list, acks). Acks it like a real phone."""
-    codec = PROTOS[proto]
-    end = time.perf_counter() + timeout
-    while time.perf_counter() < end:
-        msg = codec.decode(await asyncio.wait_for(ws.recv(), timeout))
-        if msg["type"] == "message" and (wanted_id is None or msg["id"] == wanted_id):
-            await ws.send(codec.encode({"type": "ack", "id": msg["id"]}))
-            return msg
-    raise TimeoutError("message not received")
+async def history_test(proto):
+    print(f"\nHistory size, protocol {proto}")
+    for size in (10, 100, 1000):
+        sender = Client(f"hs{proto}{size}_{RUN}", proto)
+        reader = Client(f"hr{proto}{size}_{RUN}", proto)
+        await reader.login()
+        await reader.ws.close()
+        await sender.login()
+        for i in range(size):
+            await sender.wait("ack", await sender.message(reader.name, i))
+        await sender.ws.close()
+
+        times = []
+        for _ in range(10):
+            start = time.perf_counter()
+            count = await reader.login()
+            times.append((time.perf_counter() - start) * 1000)
+            await reader.ws.close()
+        print(f"  {size:5} messages: {statistics.median(times):8.2f} ms  (received {count})")
 
 
-async def latency(proto, count=200):
-    a, b = f"lat{proto}a{RUN}", f"lat{proto}b{RUN}"
-    wa, wb = await open_client(a, proto), await open_client(b, proto)
-    codec, times = PROTOS[proto], []
-    for i in range(count):
-        mid = f"{a}-{i}"
+async def latency_test(proto):
+    a, b = Client(f"la{proto}_{RUN}", proto), Client(f"lb{proto}_{RUN}", proto)
+    await a.login()
+    await b.login()
+    times = []
+    for i in range(200):
         start = time.perf_counter()
-        await wa.send(codec.encode({"type": "message", "id": mid, "from": a, "to": b,
-                                    "text": "ping " + str(i), "timestamp": int(time.time() * 1000)}))
-        await next_message(wb, proto, mid)
+        msg_id = await a.message(b.name, i)
+        await b.receive(msg_id)
         times.append((time.perf_counter() - start) * 1000)
-    await wa.close(); await wb.close()
+        await a.wait("ack", msg_id)
+    await a.ws.close()
+    await b.ws.close()
     times.sort()
-    print(f"latency  proto {proto.upper()}  n={count}  avg {statistics.mean(times):6.2f} ms  "
-          f"median {statistics.median(times):6.2f} ms  p95 {times[int(count * .95)]:6.2f} ms  max {times[-1]:6.2f} ms")
+    print(f"\nLatency, protocol {proto}: average {statistics.mean(times):.2f} ms, "
+          f"median {statistics.median(times):.2f}, p95 {times[189]:.2f}, max {times[-1]:.2f}")
 
 
-async def scalability(proto, n):
-    codec = PROTOS[proto]
-    names = [f"sc{proto}{n}x{i}r{RUN}" for i in range(n)]
-    sockets = await asyncio.gather(*(open_client(name, proto) for name in names))
-    group = f"bench{proto}{n}{RUN}"   # a fresh group per test, so old test users do not count
-    # Only a group's creator can add members, so the first client creates the group
-    # and adds all the other clients (they are registered by their logins above).
-    await sockets[0].send(codec.encode({"type": "create_group", "group": group, "members": names[1:]}))
-    await asyncio.sleep(1)  # the group is created and saved
-    mid = f"{names[0]}-group"
+async def scalability_test(proto, n):
+    clients = [Client(f"s{proto}{n}_{i}_{RUN}", proto) for i in range(n)]
+    for c in clients:
+        await c.login()
+    sender, others = clients[0], clients[1:]
+    group = f"g{proto}{n}_{RUN}"
+    await sender.send({"type": "create_group", "group": group,
+                       "members": [c.name for c in others]})
+    # Wait until everyone has been told about the new group.
+    for c in clients:
+        while group not in (await c.wait("group_list"))["groups"]:
+            pass
+
     start = time.perf_counter()
-    await sockets[0].send(codec.encode({"type": "message", "id": mid, "from": names[0], "to": "group:" + group,
-                                        "text": "hello everyone", "timestamp": int(time.time() * 1000)}))
-    got = await asyncio.gather(*(next_message(ws, proto, mid) for ws in sockets[1:]), return_exceptions=True)
-    ok = sum(1 for g in got if not isinstance(g, Exception))
-    ms = (time.perf_counter() - start) * 1000
-    print(f"scale    proto {proto.upper()}  clients={n:4d}  delivered {ok}/{n - 1}  all received after {ms:8.1f} ms")
-    await asyncio.gather(*(ws.close() for ws in sockets))
+    msg_id = await sender.message(f"group:{group}", 0)
+    results = await asyncio.gather(*(c.receive(msg_id) for c in others), return_exceptions=True)
+    elapsed = (time.perf_counter() - start) * 1000
+    got = sum(1 for r in results if r is None)
+    print(f"  protocol {proto}, {n:3} clients: {elapsed:8.1f} ms, delivered {got}/{n - 1}")
+    await asyncio.gather(*(c.ws.close() for c in clients))
 
 
 async def main():
-    for proto in "ab":
-        await latency(proto)
+    for proto in PROTOCOLS:
+        await history_test(proto)
+    for proto in PROTOCOLS:
+        await latency_test(proto)
+    print("\nScalability")
     for n in (10, 50, 100):
-        for proto in "ab":
-            await scalability(proto, n)
-    print("server stats:", json.dumps(json.loads(
-        await asyncio.to_thread(lambda: __import__("urllib.request").request.urlopen(f"http://{HOST}:8000/stats").read()))))
+        for proto in PROTOCOLS:
+            await scalability_test(proto, n)
 
-asyncio.run(main())
+
+if __name__ == "__main__":
+    asyncio.run(main())
