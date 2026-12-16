@@ -109,6 +109,12 @@ class ClientFiles(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def get_mailbox(self):
+        auth = self.headers.get("Authorization" , "")
+        token = auth.removeprefix("Bearer ") #removes the Bearer prefix leaving only the token
+        mailbox = http_clients.get(token) #looks up the mailbox for the token in the global dictionary
+        return mailbox #returns the mailbox or None if the token is invalid
+    
     def do_GET(self):
         path = urlsplit(self.path).path
 
@@ -146,16 +152,28 @@ class ClientFiles(SimpleHTTPRequestHandler):
 
         if path == "/api/send":
             try : 
+                mailbox = self.get_mailbox() #gets the mailbox for the client using the token in the Authorization header
+                if mailbox is None: #if the token is invalid or missing, the mailbox will be None
+                    reply = {"type": "error", "message": "Invalid or missing token"} #builds the server answer with the error message and type error
+                    data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                    return self.send_bytes(data, "application/json; charset=utf-8", 401) #sends the response to the client with the appropriate content type and length using our own helper function with status code 401
                 length = int(self.headers["Content-Length"]) #extracts the length of the data
                 raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
                 message = json.loads(raw) #converts the raw bytes into a python dictionary
+                message["type"] = "message" #the URL says it's a chat message; Protocol A's handle needs the type
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox, message), main_loop) #run Protocol A's checks, saving and delivery
+                future.result(timeout=10) #wait; raises ValueError if a check failed (e.g. unknown user)
                 reply = {"type": "ack", "id": message["id"]}# builds the server answer with the message id and type ack
                 data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
                 return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
             except KeyError as error: #key error is for data that is missing some keys
                 text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
-            except ValueError as error: #value error is for data that is not formatted well (broken JSON)
-                text = "Invalid JSON: " + str(error)
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake, not a failed login
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error: 
+                text = str(error)
             # only reached when one of the two except blocks ran: answer 400 with the reason
             reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
             data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
@@ -167,13 +185,13 @@ class ClientFiles(SimpleHTTPRequestHandler):
                 message = json.loads(raw)
                 mailbox = HttpClient() #creates a new mailbox for the client
                 login = {"type": "login", "username": message.get("username"), "password": message.get("password")} #builds the login message that will be sent to the websocket server
-                future = asyncio.run_coroutine_threadsafe(handle(mailbox , login),main_loop) #sends the login message to the websocket server and waits for the response
-                future.result(timeout=10) #waits for the response from the websocket server
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox , login),main_loop)  #asks the asyncio loop to run Protocol A's login with our mailbox
+                future.result(timeout = 10) #waits for the result of the login, with a timeout of 10 seconds
                 token = secrets.token_hex(16) #generates a random token for the client
                 http_clients[token] = mailbox #stores the mailbox in the global dictionary with the token as the key
                 reply = {"token" : token} #adding the type here is not necessary because the client knows that this is a login response(unlike protocol A where everything is sent over a single websocket connection)
                 data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
-                return self.send_bytes(data, "application/json; charset=utf-8") #asks the asyncio loop to run Protocol A's login with our mailbox
+                return self.send_bytes(data, "application/json; charset=utf-8")
             except json.JSONDecodeError: # body is not valid JSON: the client's mistake, not a failed login
                 reply = {"type": "error", "message": "Invalid JSON"}
                 data = json.dumps(reply).encode("utf-8")
