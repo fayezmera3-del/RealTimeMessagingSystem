@@ -1,4 +1,3 @@
-
 r"""Protocol B: compact pipe-separated text messages.
 
 Each WebSocket text frame contains one message.
@@ -57,10 +56,12 @@ def _unescape(value):
 
 def _split(line):
     """Split at unescaped pipes."""
+    if "\\" not in line:
+        return line.split("|")
+
     parts = []
     current = []
     index = 0
-
     while index < len(line):
         char = line[index]
 
