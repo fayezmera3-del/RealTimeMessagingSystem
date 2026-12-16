@@ -130,6 +130,19 @@ class ClientFiles(SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
+    def do_POST(self):
+        path= urlsplit(self.path).path
+
+        if path == "/api/send":
+            length = int(self.headers["Content-Length"]) #extracts the length of the data
+            raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+            message = json.loads(raw) #converts the raw bytes into a python dictionary
+            reply = {"type": "ack", "id": message["id"]}# builds the server answer with the message id and type ack
+            data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+        else: 
+            return self.send_error(404)#sends error if the path is not as desired
+
     def log_message(self, format, *args):
         # The dashboard asks for /stats every second. Keep those requests out of
         # the terminal so the links and the QR code stay visible.
