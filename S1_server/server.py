@@ -16,6 +16,7 @@ from pathlib import Path
 import qrcode
 from qrcode.image.svg import SvgPathImage
 import re
+import secrets #used for generating unguessable tokens for HTTP clients
 import socket
 import sqlite3
 import sys
@@ -41,7 +42,8 @@ WS_PORT = 8765
 
 # WebSocket -> username
 sessions = {}
-
+#the asyncio loop , the HTTP thread uses it to run async code
+main_loop = None
 # WebSocket -> selected protocol
 protocols = {}
 
@@ -87,12 +89,14 @@ def make_qr_svg():
     return output.getvalue()
 
 class HttpClient:
-    http_clients = {} #holds the token:mailbox pairs for all the logged-in HTTP clients
+
     def __init__(self):
         self.inbox = [] #the messages waiting for the client poll
 
     async def send(self,text):
         self.inbox.append(text) #adds the message to the inbox
+
+http_clients = {} #holds the token:mailbox pairs for all the logged-in HTTP clients
 
 class ClientFiles(SimpleHTTPRequestHandler):
     """Serve the browser client and server information endpoints."""
@@ -724,6 +728,8 @@ def print_startup_information():
 
 async def main():
     """Start the HTTP and WebSocket servers."""
+    global main_loop 
+    main_loop = asyncio.get_running_loop() #store the asyncio loop in a global variable so that the HTTP thread can use it to run async code
     init_storage()
 
     handler = partial(
