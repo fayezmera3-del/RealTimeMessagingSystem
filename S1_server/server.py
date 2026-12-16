@@ -160,6 +160,28 @@ class ClientFiles(SimpleHTTPRequestHandler):
             reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
             data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
             return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400
+        elif path == "/api/login":
+            try :
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length)
+                message = json.loads(raw)
+                mailbox = HttpClient() #creates a new mailbox for the client
+                login = {"type": "login", "username": message.get("username"), "password": message.get("password")} #builds the login message that will be sent to the websocket server
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox , login),main_loop) #sends the login message to the websocket server and waits for the response
+                future.result(timeout=10) #waits for the response from the websocket server
+                token = secrets.token_hex(16) #generates a random token for the client
+                http_clients[token] = mailbox #stores the mailbox in the global dictionary with the token as the key
+                reply = {"token" : token} #adding the type here is not necessary because the client knows that this is a login response(unlike protocol A where everything is sent over a single websocket connection)
+                data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8") #asks the asyncio loop to run Protocol A's login with our mailbox
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake, not a failed login
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error:
+                reply = {"type": "error", "message": str(error)} 
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 401)
         else: 
             return self.send_error(404)#sends error if the path is not as desired
 
