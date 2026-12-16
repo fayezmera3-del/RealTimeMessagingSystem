@@ -172,7 +172,7 @@ class ClientFiles(SimpleHTTPRequestHandler):
                 reply = {"type": "error", "message": "Invalid JSON"}
                 data = json.dumps(reply).encode("utf-8")
                 return self.send_bytes(data, "application/json; charset=utf-8", 400)
-            except ValueError as error: 
+            except ValueError as error: #Protocol A's checks failed (unknown user, too long, wrong sender...)
                 text = str(error)
             # only reached when one of the two except blocks ran: answer 400 with the reason
             reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
