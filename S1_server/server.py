@@ -134,7 +134,20 @@ class ClientFiles(SimpleHTTPRequestHandler):
                 data,
                 "application/json; charset=utf-8",
             )
-
+        
+        if path == "/api/poll":
+            mailbox = self.get_mailbox()
+            if mailbox is None:
+                reply = {"type" : "error" , "message" : "Invalid or missing token"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 401)
+            raw = mailbox.wait_for_messages(timeout=25) #wait for messages for 25 seconds
+            messages = [json.loads(text) for text in raw]#because raw is a list of string and json loads run on a single string so we need to run it element by element
+            data = json.dumps( {"type" : "batch" , "messages" : messages}).encode("utf-8") #builds the server answer with the messages and type batch
+            return self.send_bytes(
+                data,
+                "application/json; charset=utf-8",
+            )
         if path == "/info":
             ip = get_lan_ip()
             information = {
