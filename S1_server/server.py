@@ -20,7 +20,7 @@ import secrets #used for generating unguessable tokens for HTTP clients
 import socket
 import sqlite3
 import sys
-from threading import Thread
+from threading import Condition , Thread
 from urllib.parse import parse_qs, urlsplit
 
 from websockets.asyncio.server import serve
@@ -92,9 +92,19 @@ class HttpClient:
 
     def __init__(self):
         self.inbox = [] #the messages waiting for the client poll
-
+        self.ready = Condition() #used to notify the HTTP thread that a new message has arrived
+    
     async def send(self,text):
-        self.inbox.append(text) #adds the message to the inbox
+        with self.ready:#takes the lock for the indented block and immediatly realeses it afterwards
+            self.inbox.append(text) #adds the message to the inbox
+            self.ready.notify_all() #notify the HTTP thread that a new message has arrived
+
+    def wait_for_messages(self, timeout):
+        with self.ready:
+            self.ready.wait_for(lambda: self.inbox, timeout)# sleep until inbox is not empty, max timeout
+            messages = self.inbox.copy() #copy the inbox to a new list
+            self.inbox.clear() #clear the inbox
+            return messages #return the copied list of messages
 
 http_clients = {} #holds the token:mailbox pairs for all the logged-in HTTP clients
 
