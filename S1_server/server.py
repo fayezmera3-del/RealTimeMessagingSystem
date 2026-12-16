@@ -86,6 +86,13 @@ def make_qr_svg():
     image.save(output)
     return output.getvalue()
 
+class HttpClient:
+    http_clients = {} #holds the token:mailbox pairs for all the logged-in HTTP clients
+    def __init__(self):
+        self.inbox = [] #the messages waiting for the client poll
+
+    async def send(self,text):
+        self.inbox.append(text) #adds the message to the inbox
 
 class ClientFiles(SimpleHTTPRequestHandler):
     """Serve the browser client and server information endpoints."""
