@@ -1,4 +1,3 @@
-
 /* app.js - starts everything and connects the buttons to the code. */
 
 const me = sessionStorage.getItem("username");
@@ -31,27 +30,21 @@ Client.onMessage = m => {
       break;
 
     case "message":
+      if (m.from === me) m.status = "sent";   // already saved by the server
       UI.addMessage(m);
 
       if (m.from !== me) {
-        Client.send({
-          type: "ack",
-          id: m.id,
-          from: me
-        });
+        Client.send({ type: "ack", id: m.id, from: me });
       }
       break;
 
     case "history":
       (m.messages || []).forEach(x => {
+        if (x.from === me) x.status = "sent";   // already saved by the server
         UI.addMessage(x);
 
         if (x.from !== me) {
-          Client.send({
-            type: "ack",
-            id: x.id,
-            from: me
-          });
+          Client.send({ type: "ack", id: x.id, from: me });
         }
       });
       break;
@@ -91,6 +84,9 @@ Client.onMessage = m => {
 Client.onStatus = online => UI.setStatus(online);
 
 Client.connect(me, password);
+
+// Show messages that were still waiting when the page was refreshed.
+Client.unacked.forEach(m => UI.addMessage({ ...m }));
 
 // ---------------- SEND MESSAGE ----------------
 
@@ -134,8 +130,7 @@ msgInput.onkeydown = e => {
 
 msgInput.oninput = () => {
   msgInput.style.height = "auto";
-  msgInput.style.height =
-    Math.min(msgInput.scrollHeight, 120) + "px";
+  msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px";
 };
 
 // ---------------- NAVIGATION ----------------
@@ -156,7 +151,6 @@ const addMemberButton = document.getElementById("add-member-btn");
 
 if (addMemberButton) {
   addMemberButton.onclick = () => {
-
     // The user must open a group first.
     if (!UI.current || !Groups.isGroup(UI.current)) {
       alert("Please open a group first.");
@@ -166,9 +160,7 @@ if (addMemberButton) {
     const groupName = Groups.label(UI.current);
 
     // Get registered users except the current user.
-    const registered = UI.registered.filter(
-      user => user !== me
-    );
+    const registered = UI.registered.filter(user => user !== me);
 
     if (registered.length === 0) {
       alert("No other registered users are available.");
@@ -200,11 +192,7 @@ if (addMemberButton) {
     }
 
     // Ask the server to add the selected member.
-    Client.send({
-      type: "add_member",
-      group: groupName,
-      username: newMember
-    });
+    Client.send({ type: "add_member", group: groupName, username: newMember });
   };
 } else {
   console.error("Add Member button was not found in chat.html");
