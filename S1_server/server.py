@@ -90,8 +90,8 @@ def make_qr_svg():
 class ClientFiles(SimpleHTTPRequestHandler):
     """Serve the browser client and server information endpoints."""
 
-    def send_bytes(self, data, content_type):
-        self.send_response(200)
+    def send_bytes(self, data, content_type , status=200):
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
@@ -134,12 +134,21 @@ class ClientFiles(SimpleHTTPRequestHandler):
         path= urlsplit(self.path).path
 
         if path == "/api/send":
-            length = int(self.headers["Content-Length"]) #extracts the length of the data
-            raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
-            message = json.loads(raw) #converts the raw bytes into a python dictionary
-            reply = {"type": "ack", "id": message["id"]}# builds the server answer with the message id and type ack
-            data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
-            return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            try : 
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+                message = json.loads(raw) #converts the raw bytes into a python dictionary
+                reply = {"type": "ack", "id": message["id"]}# builds the server answer with the message id and type ack
+                data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            except KeyError as error: #key error is for data that is missing some keys
+                text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
+            except ValueError as error: #value error is for data that is not formatted well (broken JSON)
+                text = "Invalid JSON: " + str(error)
+            # only reached when one of the two except blocks ran: answer 400 with the reason
+            reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
+            data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400
         else: 
             return self.send_error(404)#sends error if the path is not as desired
 
