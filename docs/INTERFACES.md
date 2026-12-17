@@ -94,25 +94,19 @@ Example login message:
 
 ### Protocol B
 
-Protocol B uses compact text messages with fields separated by `|`.
+Protocol B sends the same JSON messages as Protocol A, but over plain HTTP on port `8000` instead of a WebSocket.
 
-The characters `|`, backslash, newline and carriage return are escaped.
+1. `POST /api/login` with `{"username": ..., "password": ...}`. The answer is `{"token": "..."}`, or `401` with an error.
+2. Every other request sends the header `Authorization: Bearer <token>`. A missing or unknown token gets `401`.
 
-Important message codes:
+| Request | Body | Answer |
+|---|---|---|
+| `POST /api/send` | a chat message (`id`, `from`, `to`, `text`, `timestamp`) | `{"type": "ack", "id": ...}`, or `400` with the reason |
+| `GET /api/poll` | none | waits up to 25 s, then `{"type": "batch", "messages": [...]}` |
+| `POST /api/ack` | `{"id": ...}` | `{"type": "ok"}`; the sender gets `delivered` |
+| `POST /api/group` | `join_group`, `create_group` or `add_member` message | `{"type": "ok"}`; the new group list arrives through the next poll |
 
-| Code | Meaning |
-|---|---|
-| `L` | Login |
-| `M` | Chat message |
-| `C` | Create group (`C\|group\|member1,member2`) |
-| `N` | Add member to a group |
-| `G` | Join group |
-| `A` | Acknowledgement |
-| `D` | Delivered |
-| `U` | User list |
-| `J` | Group list |
-| `H` | Message history |
-| `E` | Error |
+Everything the server would send on a WebSocket (messages, acks, `delivered`, user and group lists, history) waits in the user's mailbox until the next `GET /api/poll`.
 
 ## 7. Database functions
 
@@ -139,6 +133,7 @@ The HTTP server uses port `8000`.
 | `/stats` | Live metrics in JSON |
 | `/info` | Chat and dashboard addresses |
 | `/qr.svg` | QR code for the chat website |
+| `/api/...` | Protocol B (see section 6) |
 
 The WebSocket server uses port `8765`.
 

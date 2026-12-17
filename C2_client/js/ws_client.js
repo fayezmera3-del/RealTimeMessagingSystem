@@ -1,12 +1,13 @@
 /* ws_client.js - talks to Student 1's server over a WebSocket.
-   Everything is sent as JSON or Protocol B. Message shapes must match docs/INTERFACES.md. */
+   Everything is sent as JSON (Protocol A). Message shapes must match docs/INTERFACES.md. */
 
 // The server's address. Default: same laptop that served this page, port 8765.
 // If Student 1 picks a different port, change it here (only place).
-// The login page stores which protocol to use: "a" = JSON, "b" = compact text (protocol_b.js).
+// The login page stores which protocol to use: "a" = JSON over WebSocket (this file),
+// "b" = JSON over HTTP with long-polling (http_client.js replaces Client's functions).
 const PROTO = sessionStorage.getItem("proto") === "b" ? "b" : "a";
-const CODEC = PROTO === "b" ? ProtocolB : { encode: JSON.stringify, decode: JSON.parse };
-const WS_URL = "ws://" + (location.hostname || "localhost") + ":8765/?proto=" + PROTO;
+const CODEC = { encode: JSON.stringify, decode: JSON.parse };   // Protocol A: JSON frames
+const WS_URL = "ws://" + (location.hostname || "localhost") + ":8765/";
 
 const Client = {
   ws: null,

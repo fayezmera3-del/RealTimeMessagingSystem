@@ -16,11 +16,12 @@ from pathlib import Path
 import qrcode
 from qrcode.image.svg import SvgPathImage
 import re
+import secrets #used for generating unguessable tokens for HTTP clients
 import socket
 import sqlite3
 import sys
-from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from threading import Condition , Thread
+from urllib.parse import urlsplit
 
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
@@ -33,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from S4_database import db, message_repo, user_repo
-from SC3_protocols import delivery, protocol_a, protocol_b
+from SC3_protocols import delivery, protocol_a
 
 
 HTTP_PORT = 8000
@@ -41,7 +42,8 @@ WS_PORT = 8765
 
 # WebSocket -> username
 sessions = {}
-
+#the asyncio loop , the HTTP thread uses it to run async code
+main_loop = None
 # WebSocket -> selected protocol
 protocols = {}
 
@@ -86,18 +88,43 @@ def make_qr_svg():
     image.save(output)
     return output.getvalue()
 
+class HttpClient:
+
+    def __init__(self):
+        self.inbox = [] #the messages waiting for the client poll
+        self.ready = Condition() #used to notify the HTTP thread that a new message has arrived
+    
+    async def send(self,text):
+        with self.ready:#takes the lock for the indented block and immediatly realeses it afterwards
+            self.inbox.append(text) #adds the message to the inbox
+            self.ready.notify_all() #notify the HTTP thread that a new message has arrived
+
+    def wait_for_messages(self, timeout):
+        with self.ready:
+            self.ready.wait_for(lambda: self.inbox, timeout)# sleep until inbox is not empty, max timeout
+            messages = self.inbox.copy() #copy the inbox to a new list
+            self.inbox.clear() #clear the inbox
+            return messages #return the copied list of messages
+
+http_clients = {} #holds the token:mailbox pairs for all the logged-in HTTP clients
 
 class ClientFiles(SimpleHTTPRequestHandler):
     """Serve the browser client and server information endpoints."""
 
-    def send_bytes(self, data, content_type):
-        self.send_response(200)
+    def send_bytes(self, data, content_type , status=200):
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def get_mailbox(self):
+        auth = self.headers.get("Authorization" , "")
+        token = auth.removeprefix("Bearer ") #removes the Bearer prefix leaving only the token
+        mailbox = http_clients.get(token) #looks up the mailbox for the token in the global dictionary
+        return mailbox #returns the mailbox or None if the token is invalid
+    
     def do_GET(self):
         path = urlsplit(self.path).path
 
@@ -107,7 +134,20 @@ class ClientFiles(SimpleHTTPRequestHandler):
                 data,
                 "application/json; charset=utf-8",
             )
-
+        
+        if path == "/api/poll":
+            mailbox = self.get_mailbox()
+            if mailbox is None:
+                reply = {"type" : "error" , "message" : "Invalid or missing token"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 401)
+            raw = mailbox.wait_for_messages(timeout=25) #wait for messages for 25 seconds
+            messages = [json.loads(text) for text in raw]#because raw is a list of string and json loads run on a single string so we need to run it element by element
+            data = json.dumps( {"type" : "batch" , "messages" : messages}).encode("utf-8") #builds the server answer with the messages and type batch
+            return self.send_bytes(
+                data,
+                "application/json; charset=utf-8",
+            )
         if path == "/info":
             ip = get_lan_ip()
             information = {
@@ -129,6 +169,125 @@ class ClientFiles(SimpleHTTPRequestHandler):
             )
 
         return super().do_GET()
+
+    def do_POST(self):
+        path= urlsplit(self.path).path
+
+        if path == "/api/send":
+            try : 
+                mailbox = self.get_mailbox() #gets the mailbox for the client using the token in the Authorization header
+                if mailbox is None: #if the token is invalid or missing, the mailbox will be None
+                    reply = {"type": "error", "message": "Invalid or missing token"} #builds the server answer with the error message and type error
+                    data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                    return self.send_bytes(data, "application/json; charset=utf-8", 401) #sends the response to the client with the appropriate content type and length using our own helper function with status code 401
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+                message = json.loads(raw) #converts the raw bytes into a python dictionary
+                message["type"] = "message" #the URL says it's a chat message; Protocol A's handle needs the type
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox, message), main_loop) #run Protocol A's checks, saving and delivery
+                future.result(timeout=10) #wait; raises ValueError if a check failed (e.g. unknown user)
+                reply = {"type": "ack", "id": message["id"]}# builds the server answer with the message id and type ack
+                data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            except KeyError as error: #key error is for data that is missing some keys
+                text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error: #Protocol A's checks failed (unknown user, too long, wrong sender...)
+                text = str(error)
+            # only reached when one of the two except blocks ran: answer 400 with the reason
+            reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
+            data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400
+        
+        elif path == "/api/ack":
+            try : 
+                mailbox = self.get_mailbox() #gets the mailbox for the client using the token in the Authorization header
+                if mailbox is None: #if the token is invalid or missing, the mailbox will be None
+                    reply = {"type": "error", "message": "Invalid or missing token"} #builds the server answer with the error message and type error
+                    data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                    return self.send_bytes(data, "application/json; charset=utf-8", 401) #sends the response to the client with the appropriate content type and length using our own helper function with status code 401
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+                message = json.loads(raw) #converts the raw bytes into a python dictionary
+                message["type"] = "ack" #the URL says it's an ack; Protocol A's handle needs the type
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox, message), main_loop) #run Protocol A's ack handling , to send deliverd to the sender
+                future.result(timeout=10) #wait; raises ValueError if a check failed (e.g. missing id)
+                reply = {"type":"ok"}
+                data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            except KeyError as error: #key error is for data that is missing some keys
+                text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error: #Protocol A's checks failed (unknown user, too long, wrong sender...)
+                text = str(error)
+            # only reached when one of the two except blocks ran: answer 400 with the reason
+            reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
+            data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400         
+
+        elif path == "/api/group":
+            try : 
+                mailbox = self.get_mailbox() #gets the mailbox for the client using the token in the Authorization header
+                if mailbox is None: #if the token is invalid or missing, the mailbox will be None
+                    reply = {"type": "error", "message": "Invalid or missing token"} #builds the server answer with the error message and type error
+                    data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                    return self.send_bytes(data, "application/json; charset=utf-8", 401) #sends the response to the client with the appropriate content type and length using our own helper function with status code 401
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+                message = json.loads(raw) #converts the raw bytes into a python dictionary
+                # only group actions may come through this URL; otherwise someone could send e.g. {"type":"login"} here
+                if message.get("type") not in ("join_group", "create_group", "add_member"):
+                    raise ValueError("Unsupported group operation")
+                # unlike /api/send and /api/ack we keep the type the browser sent: it says WHICH group action this is
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox, message), main_loop) #run Protocol A's group handling (join, create or add a member)
+                future.result(timeout=10) #wait; raises ValueError if a check failed (e.g. missing group name, not allowed to add)
+                reply = {"type":"ok"} #nothing to return: the new group list arrives in the mailbox via the next poll
+                data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            except KeyError as error: #key error is for data that is missing some keys
+                text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error: #unsupported type, or Protocol A's group checks failed
+                text = str(error)
+            # only reached when the KeyError or ValueError block ran: answer 400 with the reason
+            reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
+            data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400
+
+
+        elif path == "/api/login":
+            try :
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length)
+                message = json.loads(raw)
+                mailbox = HttpClient() #creates a new mailbox for the client
+                login = {"type": "login", "username": message.get("username"), "password": message.get("password")} #builds the login message that will be sent to the websocket server
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox , login),main_loop)  #asks the asyncio loop to run Protocol A's login with our mailbox
+                future.result(timeout = 10) #waits for the result of the login, with a timeout of 10 seconds
+                token = secrets.token_hex(16) #generates a random token for the client
+                http_clients[token] = mailbox #stores the mailbox in the global dictionary with the token as the key
+                reply = {"token" : token} #adding the type here is not necessary because the client knows that this is a login response(unlike protocol A where everything is sent over a single websocket connection)
+                data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake, not a failed login
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error:
+                reply = {"type": "error", "message": str(error)} 
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 401)
+        else: 
+            return self.send_error(404)#sends error if the path is not as desired
 
     def log_message(self, format, *args):
         # The dashboard asks for /stats every second. Keep those requests out of
@@ -587,13 +746,9 @@ async def connection(ws):
     """Handle one WebSocket connection."""
     stats.connection_change(1)
 
-    query = parse_qs(urlsplit(ws.request.path).query)
-
-    protocols[ws] = (
-        protocol_b
-        if query.get("proto") == ["b"]
-        else protocol_a
-    )
+    # WebSocket connections always speak Protocol A (JSON).
+    # Protocol B is HTTP: see the /api/... routes in ClientFiles.
+    protocols[ws] = protocol_a
 
     try:
         async for raw in ws:
@@ -695,6 +850,8 @@ def print_startup_information():
 
 async def main():
     """Start the HTTP and WebSocket servers."""
+    global main_loop 
+    main_loop = asyncio.get_running_loop() #store the asyncio loop in a global variable so that the HTTP thread can use it to run async code
     init_storage()
 
     handler = partial(
