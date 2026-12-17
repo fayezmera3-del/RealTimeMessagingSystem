@@ -230,7 +230,40 @@ class ClientFiles(SimpleHTTPRequestHandler):
             reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
             data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
             return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400         
-        
+
+        elif path == "/api/group":
+            try : 
+                mailbox = self.get_mailbox() #gets the mailbox for the client using the token in the Authorization header
+                if mailbox is None: #if the token is invalid or missing, the mailbox will be None
+                    reply = {"type": "error", "message": "Invalid or missing token"} #builds the server answer with the error message and type error
+                    data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+                    return self.send_bytes(data, "application/json; charset=utf-8", 401) #sends the response to the client with the appropriate content type and length using our own helper function with status code 401
+                length = int(self.headers["Content-Length"]) #extracts the length of the data
+                raw = self.rfile.read(length) #reads exactky the length of the data from the bytestream and stores it in raw
+                message = json.loads(raw) #converts the raw bytes into a python dictionary
+                # only group actions may come through this URL; otherwise someone could send e.g. {"type":"login"} here
+                if message.get("type") not in ("join_group", "create_group", "add_member"):
+                    raise ValueError("Unsupported group operation")
+                # unlike /api/send and /api/ack we keep the type the browser sent: it says WHICH group action this is
+                future = asyncio.run_coroutine_threadsafe(handle(mailbox, message), main_loop) #run Protocol A's group handling (join, create or add a member)
+                future.result(timeout=10) #wait; raises ValueError if a check failed (e.g. missing group name, not allowed to add)
+                reply = {"type":"ok"} #nothing to return: the new group list arrives in the mailbox via the next poll
+                data = json.dumps(reply).encode("utf-8")   # dict -> text -> bytes(formulate the response that will be sent to the client)
+                return self.send_bytes(data, "application/json; charset=utf-8")#sends the response to the client with the appropriate content type and length using our own helper function
+            except KeyError as error: #key error is for data that is missing some keys
+                text = "Missing field: " + str(error.args[0]) #error.args[0] is the name of the missing key, e.g. id
+            except json.JSONDecodeError: # body is not valid JSON: the client's mistake
+                reply = {"type": "error", "message": "Invalid JSON"}
+                data = json.dumps(reply).encode("utf-8")
+                return self.send_bytes(data, "application/json; charset=utf-8", 400)
+            except ValueError as error: #unsupported type, or Protocol A's group checks failed
+                text = str(error)
+            # only reached when the KeyError or ValueError block ran: answer 400 with the reason
+            reply = {"type": "error", "message": text} #builds the server answer with the error message and type error
+            data = json.dumps(reply).encode("utf-8") # dict -> text -> bytes(formulate the response that will be sent to the client)
+            return self.send_bytes(data, "application/json; charset=utf-8",400) #sends the response to the client with the appropriate content type and length using our own helper function with status code 400
+
+
         elif path == "/api/login":
             try :
                 length = int(self.headers["Content-Length"]) #extracts the length of the data

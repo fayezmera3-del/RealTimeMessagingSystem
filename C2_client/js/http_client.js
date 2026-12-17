@@ -28,7 +28,8 @@ const HttpChat = {
   async send(obj) {
     let url;
     if (obj.type === "message") url = "/api/send";       // a chat message
-    else if (obj.type === "ack") url = "/api/ack";       // "I received it" (for Delivered)
+    else if (obj.type === "ack") url = "/api/ack";
+    else if (["join_group", "create_group", "add_member"].includes(obj.type)) url = "/api/group";    //group actions
     else {
       console.warn("Protocol B does not support", obj.type);  // e.g. join_group: no URL yet
       return;
