@@ -8,6 +8,8 @@ It measures, for 100 private messages from one user to another:
   - latency: time from "sender sends" until "receiver has the message" (ms)
   - bytes on the wire for one message, counting the sender's send and the receiver's receive
     (A: WebSocket frames; B: the full HTTP requests and responses, headers included)
+And scalability: with 10, 50 and 100 users online, one group message, time until every
+other member has received it.
 
 How B is measured: every HTTP request is written by hand on a plain TCP socket, so we can
 count exactly how many bytes go out and come back. The server speaks HTTP/1.0, so it closes
@@ -49,11 +51,20 @@ def http(method, path, body=None, token=None):
         lines += ["Content-Type: application/json", f"Content-Length: {len(data)}"]
     request = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + data
 
-    with socket.create_connection((HOST, HTTP_PORT), timeout=40) as sock:
-        sock.sendall(request)
-        response = b""
-        while chunk := sock.recv(65536):  # read until the server closes the connection
-            response += chunk
+    for attempt in range(5):
+        try:
+            with socket.create_connection((HOST, HTTP_PORT), timeout=40) as sock:
+                sock.sendall(request)
+                response = b""
+                while chunk := sock.recv(65536):  # read until the server closes the connection
+                    response += chunk
+            break
+        except (ConnectionResetError, ConnectionRefusedError):
+            # Python's HTTP server queues only 5 waiting connections; with many users at once
+            # Windows may reset the extra ones. A real browser retries too.
+            time.sleep(0.2)
+    else:
+        raise ConnectionError("server kept resetting the connection")
 
     head, _, payload = response.partition(b"\r\n\r\n")
     status = int(head.split()[1])
@@ -117,7 +128,9 @@ def ws_frame_size(payload_bytes, from_client):
 
 
 async def a_login(name):
-    ws = await connect(f"ws://{HOST}:{WS_PORT}/", max_size=None)
+    # max_queue=None: keep reading frames even while we don't look at them, so the many
+    # user_list updates during the scalability test never block the server's keep-alive pings.
+    ws = await connect(f"ws://{HOST}:{WS_PORT}/", max_size=None, max_queue=None)
     await ws.send(json.dumps({"type": "login", "username": name, "password": PASSWORD}))
     while json.loads(await asyncio.wait_for(ws.recv(), 30))["type"] != "history":
         pass  # the server sends "history" once the login is complete
@@ -153,6 +166,64 @@ async def a_latency():
 
 
 # ---------------------------------------------------------------------------
+# Scalability: N users online, one group message, time until ALL others have it
+# ---------------------------------------------------------------------------
+
+async def a_scale(n):
+    names = [f"wss{n}x{i}r{RUN}" for i in range(n)]
+    sockets = [await a_login(name) for name in names]
+    group = f"wsg{n}{RUN}"
+    await sockets[0].send(json.dumps({"type": "create_group", "group": group, "members": names[1:]}))
+    await asyncio.sleep(1)  # let the group be created
+    mid = f"{names[0]}-group"
+
+    async def wait_for(ws):
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), 30))
+            if msg.get("type") == "message" and msg.get("id") == mid:
+                return
+
+    start = time.perf_counter()
+    await sockets[0].send(json.dumps({"type": "message", "id": mid, "from": names[0], "to": "group:" + group,
+                                      "text": "hello everyone", "timestamp": int(time.time() * 1000)}))
+    await asyncio.gather(*(wait_for(ws) for ws in sockets[1:]))
+    ms = (time.perf_counter() - start) * 1000
+    for ws in sockets:
+        await ws.close()
+    return ms
+
+
+def b_scale(n):
+    names = [f"hts{n}x{i}r{RUN}" for i in range(n)]
+    tokens = [b_login(name) for name in names]
+    group = f"htg{n}{RUN}"
+    http("POST", "/api/group", {"type": "create_group", "group": group, "members": names[1:]}, tokens[0])
+    time.sleep(1)
+    for t in tokens[1:]:
+        http("GET", "/api/poll", token=t)  # take the new group list out of every mailbox
+    mid = f"{names[0]}-group"
+    done = []
+
+    def receiver(token):  # one long-poll per member, like N phones
+        while True:
+            _, reply, _, _ = http("GET", "/api/poll", token=token)
+            if any(m.get("id") == mid for m in reply.get("messages", [])):
+                done.append(time.perf_counter())
+                return
+
+    pollers = [threading.Thread(target=receiver, args=(t,)) for t in tokens[1:]]
+    for p in pollers:
+        p.start()
+    time.sleep(0.5)  # let all polls reach the server
+    start = time.perf_counter()
+    http("POST", "/api/send", {"id": mid, "from": names[0], "to": "group:" + group,
+                               "text": "hello everyone", "timestamp": int(time.time() * 1000)}, tokens[0])
+    for p in pollers:
+        p.join()
+    return (max(done) - start) * 1000
+
+
+# ---------------------------------------------------------------------------
 
 def report(name, times, sizes):
     times = sorted(times)
@@ -167,6 +238,12 @@ def main():
     b_times, b_sizes = b_latency()
     report("Protocol B (HTTP long-poll)", b_times, b_sizes)
     print(f"\nB uses {statistics.mean(b_sizes) / statistics.mean(a_sizes):.1f}x the bytes of A per message.")
+
+    print("\nScalability: one group message, time until every other member has it")
+    for n in (10, 50, 100):
+        a_ms = asyncio.run(a_scale(n))
+        b_ms = b_scale(n)
+        print(f"  {n:3d} users   A {a_ms:8.1f} ms   B {b_ms:8.1f} ms")
 
 
 if __name__ == "__main__":

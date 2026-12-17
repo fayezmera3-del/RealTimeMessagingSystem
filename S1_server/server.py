@@ -21,7 +21,7 @@ import socket
 import sqlite3
 import sys
 from threading import Condition , Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from S4_database import db, message_repo, user_repo
-from SC3_protocols import delivery, protocol_a, protocol_b
+from SC3_protocols import delivery, protocol_a
 
 
 HTTP_PORT = 8000
@@ -746,13 +746,9 @@ async def connection(ws):
     """Handle one WebSocket connection."""
     stats.connection_change(1)
 
-    query = parse_qs(urlsplit(ws.request.path).query)
-
-    protocols[ws] = (
-        protocol_b
-        if query.get("proto") == ["b"]
-        else protocol_a
-    )
+    # WebSocket connections always speak Protocol A (JSON).
+    # Protocol B is HTTP: see the /api/... routes in ClientFiles.
+    protocols[ws] = protocol_a
 
     try:
         async for raw in ws:

@@ -3,10 +3,11 @@
 
 // The server's address. Default: same laptop that served this page, port 8765.
 // If Student 1 picks a different port, change it here (only place).
-// The login page stores which protocol to use: "a" = JSON, "b" = compact text (protocol_b.js).
+// The login page stores which protocol to use: "a" = JSON over WebSocket (this file),
+// "b" = JSON over HTTP with long-polling (http_client.js replaces Client's functions).
 const PROTO = sessionStorage.getItem("proto") === "b" ? "b" : "a";
-const CODEC = PROTO === "b" ? ProtocolB : { encode: JSON.stringify, decode: JSON.parse };
-const WS_URL = "ws://" + (location.hostname || "localhost") + ":8765/?proto=" + PROTO;
+const CODEC = { encode: JSON.stringify, decode: JSON.parse };   // Protocol A: JSON frames
+const WS_URL = "ws://" + (location.hostname || "localhost") + ":8765/";
 
 const Client = {
   ws: null,

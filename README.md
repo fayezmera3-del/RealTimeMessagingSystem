@@ -12,7 +12,7 @@ Message formats and function names: [docs/INTERFACES.md](docs/INTERFACES.md)
 - Group messaging. The creator chooses the members and can add more later. `General` is a public group for everyone.
 - Separate chat history for each person and group.
 - Multi-line messages and an emoji picker.
-- Protocol A (JSON) and Protocol B (compact text), chosen on the login page.
+- Protocol A (JSON over WebSocket) and Protocol B (JSON over HTTP with long-polling), chosen on the login page.
 - User registration with passwords (stored as salted hashes).
 - SQLite database for users and messages.
 - Message acknowledgements, resend support and no duplicate messages.
@@ -97,52 +97,46 @@ The server also provides:
 
 ## Performance tests
 
-Compare the two protocols (no server needed):
+Compare the two protocols (start the server first):
 
 ```bash
-python SC3_protocols/benchmark/compare.py
+python SC3_protocols/benchmark/http_vs_ws.py
 ```
 
-Measure latency and the number of clients (start the server first):
-
-```bash
-python SC3_protocols/benchmark/load_test.py localhost
-```
-
-The load test creates many test users and groups. Stop the server and delete `S4_database/chat.db` afterwards to start with a clean database.
+The benchmark creates test users. Stop the server and delete `S4_database/chat.db` afterwards to start with a clean database.
 
 ## Performance evaluation
 
-### Metric 2: Latency
+### Metric 2: Latency and bytes per message
 
-**Setup:** `SC3_protocols/benchmark/load_test.py`, one sender and one receiver, 200 private messages per protocol. Time is measured from send until the receiver gets the message. Measured on localhost.
+**Setup:** `SC3_protocols/benchmark/http_vs_ws.py`, one sender and one receiver, 100 private messages per protocol. Latency is measured from send until the receiver has the message. Bytes count the sender's send plus the receiver's receive, headers included. Measured on localhost.
 
-| Protocol | Average (ms) | Median (ms) | p95 (ms) | Max (ms) |
+| Protocol | Average (ms) | Median (ms) | p95 (ms) | Bytes per message |
 |---|---|---|---|---|
-| A (JSON) | 13.63 | 13.72 | 16.06 | 18.36 |
-| B (compact) | 14.26 | 14.85 | 16.26 | 17.45 |
+| A (JSON over WebSocket) | 16.1 | 15.6 | 26.5 | 242 |
+| B (JSON over HTTP long-poll) | 30.6 | 32.2 | 36.6 | 994 |
 
 **Explanation:**
-- Both protocols deliver a message in about 14 ms, with almost the same spread.
-- With one sender and one receiver, B's extra parsing cost is too small to notice, so the protocol choice does not affect latency here.
+- B uses about 4x the bytes of A: every HTTP request and response carries full headers, while a WebSocket frame adds only 2 to 8 bytes.
+- B is about twice as slow: each HTTP request opens a new TCP connection, and a message needs a POST, its response, and the receiver's poll response.
+- Long-polling still keeps B near real-time: about 30 ms per message, instead of waiting for a fixed polling interval.
+- B's advantage: it uses only plain HTTP, so it works where WebSockets are blocked.
 
 ### Metric 3: Scalability
 
-**Setup:** `load_test.py`, N clients online, one group message sent by one of them. Time is measured until every other client has received it. Measured on localhost.
+**Setup:** `http_vs_ws.py`, N users online (B: each with a waiting poll), one group message from one of them. Time is measured until every other member has received it. Measured on localhost.
 
-| Clients (N) | A: all received (ms) | B: all received (ms) | Delivered |
-|---|---|---|---|
-| 10 | 9.3 | 13.4 | 9/9 |
-| 50 | 38.1 | 677.4 | 49/49 |
-| 100 | 251.2 | 7328.8 | 99/99 |
+| Users (N) | A: all received (ms) | B: all received (ms) |
+|---|---|---|
+| 10 | 12.6 | 36.6 |
+| 50 | 105.2 | 586.9 |
+| 100 | 491.6 | 1057.3 |
 
 **Explanation:**
-- Every message reached every client at every size, so no messages were lost.
-- With 10 clients the two protocols perform the same.
-- B slows down sharply as clients grow: 7.3 s vs 0.25 s at 100 clients.
-- The reason is B's parser. It is hand-written Python that reads one character at a time, while A uses Python's C-based `json` module.
-- In this test, that parsing cost is repeated for every client in the group, so it adds up quickly.
-  
+- Every member received the message at every size.
+- A pushes the message down connections that are already open.
+- In B every member's poll must be answered, and every next request needs a new TCP connection and a server thread, so the cost grows faster with N.
+
 ## If a phone cannot open the page
 
 - Check that the phone and the laptop are on the same Wi-Fi network, with mobile data turned off.
